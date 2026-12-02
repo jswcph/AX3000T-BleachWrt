@@ -19,10 +19,10 @@ echo ">>> LEDE 源码: ${REPO_URL} @ ${LEDE_COMMIT}"
 echo ">>> PassWall feed: ${PASSWALL_COMMIT}"
 
 #=================================================
-# [1/4] 安装编译依赖
+# [1/5] 安装编译依赖
 #=================================================
 
-echo "==== [1/4] 安装编译依赖 ===="
+echo "==== [1/5] 安装编译依赖 ===="
 
 sudo -E apt-get -qq update
 
@@ -96,10 +96,10 @@ sudo -E apt-get -qq install -y \
 sudo timedatectl set-timezone "Asia/Shanghai" || true
 
 #=================================================
-# [2/4] 拉取 LEDE 源码（钉住提交，保证和原固件同一版）
+# [2/5] 拉取 LEDE 源码（钉住提交，保证和原固件同一版）
 #=================================================
 
-echo "==== [2/4] 拉取源码: ${REPO_URL} ===="
+echo "==== [2/5] 拉取源码: ${REPO_URL} ===="
 
 rm -rf "${SRC_DIR}"
 
@@ -125,10 +125,10 @@ echo ">>> LEDE 源码目录: ${SRC_DIR}"
 git log -1 --format='>>> HEAD: %H %ci %s'
 
 #=================================================
-# [3/4] 写入并规范化自定义 Feeds
+# [3/5] 写入并规范化自定义 Feeds
 #=================================================
 
-echo "==== [3/4] 规范化自定义 Feeds ===="
+echo "==== [3/5] 规范化自定义 Feeds ===="
 
 # scripts/feeds 优先读取 feeds.conf；不存在时才读取 feeds.conf.default。
 # 必须修改实际生效的文件，不能只修改 feeds.conf.default。
@@ -150,13 +150,20 @@ path = pathlib.Path(sys.argv[1])
 passwall_commit = sys.argv[2]
 lines = path.read_text().splitlines()
 
-# feeds.conf 支持 src-git <名> <地址>[;<分支/标签/提交>]
+# feeds.conf 的版本钉住语法：
+#   src-git <名> <地址>;<分支>   —— 分号后面只能是分支名（不能是提交号）
+#   src-git <名> <地址>^<提交>   —— ^ 后面才是提交号，feeds 脚本会 clone 后 checkout 到该提交
 # PassWall 钉住 2026-11-23 的提交（原固件 luci-app-passwall 26.11.23 对应的版本）
 managed = {
-    "passwall": f"https://github.com/Openwrt-Passwall/openwrt-passwall;{passwall_commit}",
+    "passwall": f"https://github.com/Openwrt-Passwall/openwrt-passwall^{passwall_commit}",
     "passwall_packages": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages",
     "appfilter": "https://github.com/destan19/OpenAppFilter",
-    "luci_theme_argon": "https://github.com/jerrykuku/luci-theme-argon",
+}
+
+# Argon 主题不在这里加 Feed（见下方 [5/5] 的说明）。
+# 即使源码自带的 feeds.conf 里有 luci_theme_argon，也要去掉，改走 package/ 目录。
+removed = {
+    "luci_theme_argon",
 }
 
 feed_line = re.compile(
@@ -180,8 +187,9 @@ for line_number, line in enumerate(lines, 1):
 
     name = match.group(2)
 
-    if name in managed:
+    if name in managed or name in removed:
         # 自定义 Feed 由下方统一写入，避免保留源码中的旧地址或重复项。
+        # luci_theme_argon 被去掉是因为它改走 package/ 目录（见下方 [5/5]）。
         continue
 
     if name in seen:
@@ -218,7 +226,7 @@ for name in managed:
     if name not in check_seen:
         raise SystemExit(f"ERROR: 缺少自定义 Feed: {name}")
 
-print(">>> Feed 名称无重复，四个自定义 Feed 均已配置")
+print(">>> Feed 名称无重复，三个自定义 Feed 均已配置")
 PY
 
 echo ">>> 生效的 Feed 配置文件: ${FEEDS_FILE}"
@@ -226,10 +234,10 @@ grep -nE '^[[:space:]]*src-' "${FEEDS_FILE}" || true
 unset FEEDS_FILE
 
 #=================================================
-# [4/4] 更新并安装所有 Feeds
+# [4/5] 更新并安装所有 Feeds
 #=================================================
 
-echo "==== [4/4] 更新并安装所有 Feeds ===="
+echo "==== [4/5] 更新并安装所有 Feeds ===="
 
 cd "${SRC_DIR}"
 
@@ -245,6 +253,33 @@ find "${SRC_DIR}/package" \
      -type d \
      -iname "*argon*" \
      2>/dev/null || true
+
+#=================================================
+# [5/5] 拉取 Argon 主题源码到 package/ 目录
+#=================================================
+
+echo "==== [5/5] 拉取 Argon 主题源码 ===="
+
+# 注意：Argon 主题不能走 Feed。
+# 它的根 Makefile 末尾有一行注释 "# call BuildPackage - OpenWrt buildroot signature"，
+# LEDE 的 include/scan.mk 在生成 Feed 索引时会把这行注释当成 BuildPackage 调用解析，
+# 导致 feeds update 生成索引失败（2026-12-02 首次构建就是这么挂的）。
+# 改成直接放到源码的 package/ 目录下：同样是源码的一部分，编译时照常被扫描和选中，
+# 而且包目录名 luci-theme-argon 带连字符，扫描出的包名就是 luci-theme-argon。
+# 钉住 v3.2.0（2026-11-24），和原固件里的 Argon 3.2.0-r20261124 同一版。
+cd "${SRC_DIR}"
+
+rm -rf package/luci-theme-argon
+
+git clone \
+  --depth=1 \
+  --single-branch \
+  --branch v3.2.0 \
+  https://github.com/jerrykuku/luci-theme-argon \
+  package/luci-theme-argon
+
+echo ">>> Argon 主题源码目录: ${SRC_DIR}/package/luci-theme-argon"
+ls "${SRC_DIR}/package/luci-theme-argon/Makefile"
 
 #=================================================
 # 完成
