@@ -8,6 +8,8 @@
 - **配置 1:1 提取**：`config/base.config` 的 349 个包是从原固件 `/usr/lib/opkg/status` 逆向提取的（完整清单见分析报告）
 - **PassWall feed 钉住**：`bc622894605a7b4d88028cb172e9807c57e6cdca`（2026-11-23，luci-app-passwall 26.11.23）
 - **Argon 主题钉住 v3.2.0**：和原固件里的 Argon 3.2.0-r20261124 同一版。注意它没有走 Feed——它的根 Makefile 末尾有一行 `# call BuildPackage` 注释，LEDE 的 `include/scan.mk` 生成 Feed 索引时会把它当成 BuildPackage 调用解析，导致 `feeds update` 失败；所以 part1.sh 直接把它克隆到源码的 `package/luci-theme-argon/` 目录下，编译时照常被选中。
+- **OpenAppFilter 补丁**：LEDE 自带的 packages feed 里的 open-app-filter 内核模块调用了 `del_timer_sync()`，内核 6.15 已改名成 `timer_delete_sync()`、旧名字删除，而构建用的是内核 6.18，上游也没修。part1.sh 会把仓库 `patches/` 里的补丁放到这个包的 `patches/` 目录下，编译时自动打上。
+- **编译提速**：workflow 缓存了 `dl/` 下载目录和 `.ccache`，编译用满所有核心（`make -j$(nproc)`），`base.config` 里开了 `CONFIG_CCACHE=y`。
 - **原版自定义脚本**：`files/etc/uci-defaults/zzz-bleach-*`（Argon 默认主题、菜单分类调整、frps 修复）
 
 ## 包含的插件
