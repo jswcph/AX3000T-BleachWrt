@@ -1,0 +1,11 @@
+--- a/oaf/src/af_client.c
++++ b/oaf/src/af_client.c
+@@ -574,7 +574,7 @@
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
+ static void client_timer_handler(struct timer_list *t)
+ {
+-    af_client_info_t *client = from_timer(client, t, client_timer);
++    af_client_info_t *client = timer_container_of(client, t, client_timer);
+ #else
+ static void client_timer_handler(unsigned long data)
+ {
