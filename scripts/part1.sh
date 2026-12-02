@@ -258,7 +258,26 @@ find "${SRC_DIR}/package" \
 # [5/6] 给 open-app-filter 打补丁（内核 6.15+ 改名）
 #=================================================
 
-echo "==== [5/6] 给 open-app-filter 打补丁 ===="
+echo "==== [5/6] 去除重复的 open-app-filter 定义 + 打补丁 ===="
+
+# 先去掉重复定义：kmod-oaf 和 appfilter 被两个 feed 各定义了一份——
+# packages feed 的 net/open-app-filter 和 destan19 的 appfilter feed
+#（oaf 目录是第二份 kmod-oaf，open-app-filter 目录是第二份 appfilter）。
+# 重复定义会让 defconfig 报 "recursive dependency detected:
+# symbol PACKAGE_kmod-oaf is selected by PACKAGE_kmod-oaf"，
+# kmod-oaf 符号被丢弃，oaf.ko 编出来了但 ipk 没打包，
+# 安装阶段报 "cannot find dependency kmod-oaf for appfilter"（构建 #4）。
+# 这里删掉 appfilter feed 里的两份重复定义，只留它的 luci-app-oaf；
+# kmod-oaf / appfilter 由 packages feed 提供（就是下面打补丁的这份）。
+for oaf_dup in oaf open-app-filter; do
+  rm -rf "${SRC_DIR}/feeds/appfilter/${oaf_dup}"
+  rm -rf "${SRC_DIR}/package/feeds/appfilter/${oaf_dup}"
+done
+if [ ! -e "${SRC_DIR}/package/feeds/appfilter/luci-app-oaf" ]; then
+  echo "错误：luci-app-oaf 不在 package/feeds/appfilter 下，feeds 安装可能不完整"
+  exit 1
+fi
+echo ">>> 已删除 appfilter feed 中重复的 oaf / open-app-filter 定义"
 
 # 原因：LEDE 自带的 packages feed 里的 open-app-filter 内核模块（oaf）调用了
 # 两个在内核 6.15 被改名、旧名字已删除的函数，而这次构建用的内核是 6.18：
