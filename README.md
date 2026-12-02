@@ -7,6 +7,7 @@
 - **源码钉住原版**：LEDE `bc7f99dd449ac05543d8bbbd42b21ddb33c70cae`（2026-11-26 的提交，和原固件 `r8359-bc7f99dd4` 同一版），内核 **6.18.65**
 - **配置 1:1 提取**：`config/base.config` 的 349 个包是从原固件 `/usr/lib/opkg/status` 逆向提取的（完整清单见分析报告）
 - **PassWall feed 钉住**：`bc622894605a7b4d88028cb172e9807c57e6cdca`（2026-11-23，luci-app-passwall 26.11.23）
+- **Argon 主题钉住 v3.2.0**：和原固件里的 Argon 3.2.0-r20261124 同一版。注意它没有走 Feed——它的根 Makefile 末尾有一行 `# call BuildPackage` 注释，LEDE 的 `include/scan.mk` 生成 Feed 索引时会把它当成 BuildPackage 调用解析，导致 `feeds update` 失败；所以 part1.sh 直接把它克隆到源码的 `package/luci-theme-argon/` 目录下，编译时照常被选中。
 - **原版自定义脚本**：`files/etc/uci-defaults/zzz-bleach-*`（Argon 默认主题、菜单分类调整、frps 修复）
 
 ## 包含的插件
