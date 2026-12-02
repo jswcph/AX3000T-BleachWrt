@@ -114,6 +114,27 @@ jobs:
           fi
         timeout-minutes: 300
 
+      # 显式保存缓存：actions/cache 的自动保存（post 步骤）在构建失败时没有执行
+      #（第 3 次失败后，第 4 次仍然 Cache not found，日志里也没有任何保存记录），
+      # 所以单独加 save 步骤并设 if: always()，编失败也把 dl 和 .ccache 存下来，
+      # 下一轮就能命中。key 与上面的恢复步骤一致；
+      # continue-on-error 保证缓存已存在时不把整个 job 标失败。
+      - name: 保存缓存 dl（失败也执行）
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WORKDIR }}/openwrt/dl
+          key: dl-${{ hashFiles('config/**') }}
+
+      - name: 保存缓存 ccache（失败也执行）
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WORKDIR }}/openwrt/.ccache
+          key: ccache-${{ hashFiles('config/**') }}
+
       - name: 整理固件产物
         run: |
           set -euo pipefail
