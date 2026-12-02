@@ -1,0 +1,38 @@
+#!/bin/sh
+# 首次开机自动执行一次：写入主机名/日志大小/默认语言/主题
+# 复刻 bleachwrt-mini 的默认设置：LAN 保持板级默认 192.168.1.1，WiFi 保持默认关闭
+# 如需改成自己的习惯，把下面两段注释取消即可
+
+# 主机名
+uci set system.@system[0].hostname='OpenWrt'
+# 缩小系统日志内存缓冲区（默认64，纯路由+科学上网场景32~48够用，省内存）
+uci set system.@system[0].log_size='32'
+
+# LAN 地址：原固件默认 192.168.1.1；想用 192.168.6.1 就取消下面这行的注释
+# uci set network.lan.ipaddr='192.168.6.1'
+
+# WiFi SSID + 密码：原固件默认关闭；想开机就有 WiFi 就取消下面这段的注释
+# if [ -n "$(uci -q get wireless.@wifi-iface[0])" ]; then
+#     uci set wireless.@wifi-iface[0].ssid='OpenWrt_2.4G'
+#     uci set wireless.@wifi-iface[0].encryption='psk2'
+#     uci set wireless.@wifi-iface[0].key='password'
+# fi
+# if [ -n "$(uci -q get wireless.@wifi-iface[1])" ]; then
+#     uci set wireless.@wifi-iface[1].ssid='OpenWrt_5G'
+#     uci set wireless.@wifi-iface[1].encryption='psk2'
+#     uci set wireless.@wifi-iface[1].key='password'
+# fi
+
+# 默认密码：password（登录/SSH）
+(echo 'password'; sleep 1; echo 'password') | passwd root >/dev/null 2>&1
+
+# 默认主题：Argon
+uci set luci.main.mediaurlbase='/luci-static/argon'
+# 默认语言：简体中文
+uci set luci.main.lang='zh_cn'
+
+uci commit system
+uci commit network
+uci commit wireless
+uci commit luci
+exit 0
