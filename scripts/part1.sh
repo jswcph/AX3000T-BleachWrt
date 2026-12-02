@@ -261,22 +261,28 @@ find "${SRC_DIR}/package" \
 echo "==== [5/6] 给 open-app-filter 打补丁 ===="
 
 # 原因：LEDE 自带的 packages feed 里的 open-app-filter 内核模块（oaf）调用了
-# del_timer_sync()，这个函数在内核 6.15 改名成 timer_delete_sync()、旧名字被删了，
-# 而这次构建用的内核是 6.18，所以第 9 步编译在 app_filter.c:1568 报错。
-# 上游最新版也没修，只能自己打补丁。只改这两处调用，mod_timer / setup_timer
-# 在 6.18 下还能用，不用动。
-# 补丁放在这个包的 patches/ 目录下，编译时 OpenWrt 会自动打上。
-# 补丁文件存在仓库的 patches/ 目录里（已用 patch --dry-run 验过能干净打上）。
+# 两个在内核 6.15 被改名、旧名字已删除的函数，而这次构建用的内核是 6.18：
+#   del_timer_sync() -> timer_delete_sync()（构建 #2 卡在 app_filter.c:1568）
+#   from_timer()     -> timer_container_of()（构建 #3 卡在 af_client.c:577）
+# 上游最新版也没修，只能自己打补丁。补丁在仓库的 patches/ 目录里
+# （001 修 del_timer_sync 两处，002 修 from_timer 一处，都已用
+# patch --dry-run 验过能按顺序干净打上）。mod_timer 还能用，不用动。
+# 这里把 patches/ 下所有 .patch 都放进这个包的 patches/ 目录，
+# 编译时 OpenWrt 会按文件名顺序自动打上。
 BASE_DIR="${GITHUB_WORKSPACE:-$(pwd)}"
-OAF_PATCH_SRC="${BASE_DIR}/patches/001-fix-del_timer_sync-for-kernel-6.15.patch"
 OAF_PATCH_DIR="${SRC_DIR}/feeds/packages/net/open-app-filter/patches"
-if [ ! -f "${OAF_PATCH_SRC}" ]; then
-  echo "错误：找不到补丁文件 ${OAF_PATCH_SRC}"
+mkdir -p "${OAF_PATCH_DIR}"
+oaf_patch_count=0
+for oaf_patch in "${BASE_DIR}/patches/"*.patch; do
+  [ -f "${oaf_patch}" ] || continue
+  cp "${oaf_patch}" "${OAF_PATCH_DIR}/"
+  echo ">>> 补丁已放入: ${OAF_PATCH_DIR}/$(basename "${oaf_patch}")"
+  oaf_patch_count=$((oaf_patch_count + 1))
+done
+if [ "${oaf_patch_count}" -eq 0 ]; then
+  echo "错误：在 ${BASE_DIR}/patches/ 下找不到任何补丁文件"
   exit 1
 fi
-mkdir -p "${OAF_PATCH_DIR}"
-cp "${OAF_PATCH_SRC}" "${OAF_PATCH_DIR}/"
-echo ">>> 补丁已放入: ${OAF_PATCH_DIR}/001-fix-del_timer_sync-for-kernel-6.15.patch"
 
 #=================================================
 # [6/6] 拉取 Argon 主题源码到 package/ 目录
