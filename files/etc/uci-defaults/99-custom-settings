@@ -1,17 +1,43 @@
 #!/bin/sh
-# 首次开机自动执行一次：写入主机名/日志大小/默认语言/主题
-# 复刻 bleachwrt-mini 的默认设置：LAN 保持板级默认 192.168.1.1，WiFi 保持默认关闭
-# 如需改成自己的习惯，把下面两段注释取消即可
+# 首次开机自动执行一次：写入主机名/时区/NTP/日志大小/默认语言/主题
+# 复刻博主正式版 bleachwrt mini 20260629 的默认设置（2026-12-03 实机记录）：
+#   主机名 bleachwrt，时区 CST-8 / Asia/Shanghai，log_size 128，
+#   NTP：ntp1.aliyun.com、ntp.tencent.com、ntp.ntsc.ac.cn、time.apple.com，enable_server 1
+# LAN 保持板级默认 192.168.1.1，WiFi 默认开启（实机 hostapd 在跑）
+# 如需改成自己的习惯，把下面注释段取消即可
 
 # 主机名
-uci set system.@system[0].hostname='OpenWrt'
-# 缩小系统日志内存缓冲区（默认64，纯路由+科学上网场景32~48够用，省内存）
-uci set system.@system[0].log_size='32'
+uci set system.@system[0].hostname='bleachwrt'
+# 时区
+uci set system.@system[0].timezone='CST-8'
+uci set system.@system[0].zonename='Asia/Shanghai'
+# 系统日志内存缓冲区（原版 128）
+uci set system.@system[0].log_size='128'
+
+# NTP 服务器（原版四个，按实机记录顺序）
+uci delete system.ntp.server
+uci add_list system.ntp.server='ntp1.aliyun.com'
+uci add_list system.ntp.server='ntp.tencent.com'
+uci add_list system.ntp.server='ntp.ntsc.ac.cn'
+uci add_list system.ntp.server='time.apple.com'
+uci set system.ntp.enable_server='1'
 
 # LAN 地址：原固件默认 192.168.1.1；想用 192.168.6.1 就取消下面这行的注释
 # uci set network.lan.ipaddr='192.168.6.1'
 
-# WiFi SSID + 密码：原固件默认关闭；想开机就有 WiFi 就取消下面这段的注释
+# WiFi：原版默认开启（实机 hostapd 在跑）。
+# 首次开机时 wireless 配置可能还没生成，先触发生成，再把 radio 和接口的 disabled 关掉。
+[ -f /etc/config/wireless ] || wifi config >/dev/null 2>&1
+if [ -f /etc/config/wireless ]; then
+    for radio in 0 1; do
+        uci -q set wireless.@wifi-device[$radio].disabled='0'
+    done
+    for iface in 0 1; do
+        uci -q set wireless.@wifi-iface[$iface].disabled='0'
+    done
+fi
+
+# WiFi SSID + 密码：想开机就用自己的 SSID 就取消下面这段的注释（原版用生成默认值）
 # if [ -n "$(uci -q get wireless.@wifi-iface[0])" ]; then
 #     uci set wireless.@wifi-iface[0].ssid='OpenWrt_2.4G'
 #     uci set wireless.@wifi-iface[0].encryption='psk2'
