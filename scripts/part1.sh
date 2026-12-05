@@ -1,36 +1,44 @@
 #!/bin/bash
 #=================================================
-# part1.sh（24.10 复刻线）
-# AX3000T-BleachWrt：准备编译环境 + 拉取钉住版本的 LEDE 源码 + 规范 Feeds
-# 复刻目标：博主正式版 bleachwrt mini 20260629（2026-06-29 构建，
-# OpenWrt 24.10.5 / 内核 6.12.93 / LuCI openwrt-24.10 分支）
-# 与主线（LEDE master + 内核 6.18）的区别见 PREP-REPORT.md
+# part1.sh（Lede-lite 轻量线）
+# 准备编译环境 + 拉取钉住版本的 LEDE 源码 + 规范 Feeds + 工具链更新
+#
+# 底子（已实测，MemTotal 239100 kB / 256MB 可用约 107M）：
+#   LEDE 19ee13283（2026-06-28 快照）+ luci feed openwrt-24.10 + 内核 6.12.93
+# 插件选择与设备支持来自 Mt7981-Lede main；插件版本一律拉最新，不钉版。
+# 与复刻线（bleach-2410）的差异见 PREP-REPORT.md。
 #=================================================
 set -e
 
 REPO_URL="${REPO_URL:-https://github.com/coolsnowwolf/lede}"
 REPO_BRANCH="${REPO_BRANCH:-master}"
 LEDE_COMMIT="${LEDE_COMMIT:-19ee132838ed55d1fbf32fdc59437b2df7def708}"
-PASSWALL_COMMIT="${PASSWALL_COMMIT:-f04c2c3f2fef157a200454c564d9a561cac650f3}"
-PASSWALL_PACKAGES_COMMIT="${PASSWALL_PACKAGES_COMMIT:-3be1c8ac62561a55d6a7033a95185f8e6df4733e}"
-APPFILTER_COMMIT="${APPFILTER_COMMIT:-569f93bfd56afc3ae8c21f13fc973926ff6629a5}"
-KENZOK8_COMMIT="${KENZOK8_COMMIT:-fe38627b2c1b4024cc7bb8b7d270b3499676eeb4}"
+# Go 工具链更新：树内 golang 从 coolsnowwolf/packages 的这个提交取
+#（已核对：该提交的 lang/golang 是 Go 1.27.4；最新版 Xray 的 go.mod
+# 要求 Go 1.27+，2026-06 时代的 packages feed 只有 1.26.4，编不过）。
+GOLANG_OVERRIDE_COMMIT="${GOLANG_OVERRIDE_COMMIT:-57fb205855a52899b79b51cfb02ea7d5d8dc94b7}"
+GOLANG_OVERRIDE_REPO="${GOLANG_OVERRIDE_REPO:-https://github.com/coolsnowwolf/packages}"
+# AirConnect 注入源：kenzok8/small-package 的这个提交
+#（airconnect 1.12.4-1 + luci-app-airconnect 1.0.3-1，已核对依赖齐全）。
+SMALL_PACKAGE_COMMIT="${SMALL_PACKAGE_COMMIT:-307b556e468aa1cb6580917104eac4e7de5d457e}"
+SMALL_PACKAGE_REPO="${SMALL_PACKAGE_REPO:-https://github.com/kenzok8/small-package}"
+# 宿主机 Go（编译 Mihomo 用；main 原来装 1.25.1，这里升到当前稳定版）
+HOST_GO_VERSION="${HOST_GO_VERSION:-1.27.4}"
 SRC_DIR="${SRC_DIR:-$(pwd)/openwrt}"
 
 echo "==============================================="
-echo "      AX3000T-BleachWrt Build Environment"
+echo "      Lede-lite Build Environment"
 echo "==============================================="
 echo ">>> LEDE 源码: ${REPO_URL} @ ${LEDE_COMMIT}"
-echo ">>> PassWall feed: ${PASSWALL_COMMIT}"
-echo ">>> PassWall packages feed: ${PASSWALL_PACKAGES_COMMIT}"
-echo ">>> AppFilter feed: ${APPFILTER_COMMIT}"
-echo ">>> kenzok8 feed (仅为 ddnsto): ${KENZOK8_COMMIT}"
+echo ">>> 插件 feed: 最新（passwall / passwall_packages / openclash，不钉版）"
+echo ">>> 树内 Go 覆盖: ${GOLANG_OVERRIDE_REPO} @ ${GOLANG_OVERRIDE_COMMIT}"
+echo ">>> 编译设备: ${DEVICE:-未指定}"
 
 #=================================================
-# [1/6] 安装编译依赖
+# [1/8] 安装编译依赖
 #=================================================
 
-echo "==== [1/6] 安装编译依赖 ===="
+echo "==== [1/8] 安装编译依赖 ===="
 
 sudo -E apt-get -qq update
 
@@ -104,10 +112,30 @@ sudo -E apt-get -qq install -y \
 sudo timedatectl set-timezone "Asia/Shanghai" || true
 
 #=================================================
-# [2/6] 拉取 LEDE 源码（钉住提交，保证和原固件同一版）
+# [2/8] 安装宿主机 Go（编译 Mihomo 用，不用发行版自带的旧 Go）
 #=================================================
 
-echo "==== [2/6] 拉取源码: ${REPO_URL} ===="
+echo "==== [2/8] 安装宿主机 Go ${HOST_GO_VERSION} ===="
+
+GO_TARBALL="go${HOST_GO_VERSION}.linux-amd64.tar.gz"
+rm -f "/tmp/${GO_TARBALL}"
+wget -q "https://go.dev/dl/${GO_TARBALL}" -O "/tmp/${GO_TARBALL}"
+sudo rm -rf /usr/local/go
+sudo tar -C /usr/local -xzf "/tmp/${GO_TARBALL}"
+rm -f "/tmp/${GO_TARBALL}"
+export PATH="/usr/local/go/bin:${PATH}"
+if [ "$(which go)" != "/usr/local/go/bin/go" ]; then
+  echo "ERROR: 当前使用的不是 /usr/local/go/bin/go"
+  exit 1
+fi
+go version
+echo ">>> 宿主机 Go 环境就绪"
+
+#=================================================
+# [3/8] 拉取 LEDE 源码（钉住提交，保证轻量底子不漂移）
+#=================================================
+
+echo "==== [3/8] 拉取源码: ${REPO_URL} ===="
 
 rm -rf "${SRC_DIR}"
 
@@ -133,10 +161,102 @@ echo ">>> LEDE 源码目录: ${SRC_DIR}"
 git log -1 --format='>>> HEAD: %H %ci %s'
 
 #=================================================
-# [3/6] 写入并规范化自定义 Feeds
+# [4/8] 按机型应用 DTS 分区补丁（ubi 扩容）
+# 只有 DEVICE 匹配才执行，其他机型直接跳过，互不影响
+# 全部按内容检索替换，不依赖 patches/ 目录
+# （整段沿用 Mt7981-Lede main，已在 main 上实测无问题）
 #=================================================
 
-echo "==== [3/6] 规范化自定义 Feeds ===="
+echo "==== [4/8] 设备专属分区补丁检查: ${DEVICE:-未指定} ===="
+
+case "${DEVICE:-}" in
+
+  #---------------- Ruijie RG-X60 Pro: ubi 63M -> 107M ----------------
+  ruijie_rg-x60-pro)
+    RUIJIE_X60_PRO_DTS="${SRC_DIR}/target/linux/mediatek/dts/mt7986a-ruijie-rg-x60-pro.dts"
+    if [ ! -f "${RUIJIE_X60_PRO_DTS}" ]; then
+      echo "ERROR: 找不到 ${RUIJIE_X60_PRO_DTS}"
+      exit 1
+    fi
+    echo "==== 补丁：扩大 Ruijie RG-X60 Pro 的 ubi 分区 ===="
+
+    # 按 label 定位 ubi，改大小为 0x6b00000 (107MiB)
+    perl -0pi -e 's/(label = "ubi";\s*reg = <0x680000 )0x[0-9a-fA-F]+(>;)/${1}0x6b00000${2}/' "${RUIJIE_X60_PRO_DTS}"
+
+    echo ">>> 补丁后的分区信息："
+    grep -n -E 'partition@|label =|reg = <0x' "${RUIJIE_X60_PRO_DTS}"
+
+    grep -q 'reg = <0x680000 0x6b00000>;' "${RUIJIE_X60_PRO_DTS}" \
+      || { echo "ERROR: Ruijie ubi 补丁未生效"; exit 1; }
+    echo ">>> Ruijie RG-X60 Pro 107M 补丁应用成功"
+    ;;
+
+  #---------------- H3C Magic NX30 Pro: ubi 扩容 112M ----------------
+  h3c_magic-nx30-pro)
+    NX30_DTS="${SRC_DIR}/target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro.dts"
+    export NX30_UBI_SIZE="0x7000000"   # 112MiB，如需其他大小改这里
+
+    if [ ! -f "${NX30_DTS}" ]; then
+      echo "ERROR: 找不到 ${NX30_DTS}"
+      exit 1
+    fi
+    echo "==== 补丁：H3C Magic NX30 Pro ubi 扩容到 ${NX30_UBI_SIZE} ===="
+
+    # 按 label 定位 ubi，改大小
+    perl -0pi -e 's/(label = "ubi";\s*reg = <0x0*580000 )0x[0-9a-fA-F]+(>;)/$1$ENV{NX30_UBI_SIZE}$2/' "${NX30_DTS}"
+
+    # 按 label 删除 ubi 后面的 4 个分区（含前面的注释）
+    perl -0pi -e 's/(?:[ \t]*\/\*[^*]*\*\/[ \t]*\n)?[ \t]*partition\@[0-9a-fA-F]+ \{\s*label = "(?:pdt_data|pdt_data_1|exp|plugin)";.*?\};\n//gs' "${NX30_DTS}"
+
+    echo ">>> 补丁后的分区信息："
+    grep -n -E 'partition@|label =|reg = <0x' "${NX30_DTS}"
+
+    grep -q "reg = <0x0*580000 ${NX30_UBI_SIZE}>;" "${NX30_DTS}" \
+      || { echo "ERROR: NX30 Pro ubi 大小未修改成功"; exit 1; }
+    if grep -q -E 'label = "(pdt_data|pdt_data_1|exp|plugin)"' "${NX30_DTS}"; then
+      echo "ERROR: NX30 Pro 多余分区未删除干净"; exit 1
+    fi
+    echo ">>> NX30 Pro ubi 扩容完成"
+    ;;
+
+  #---------------- Nokia EA0326GMP: ubi 扩容 ----------------
+  # 分区表：删除 Aos-net / bvasPlugin，ubi 改为 0x980000 / 0x7680000
+  nokia_ea0326gmp)
+    NOKIA_DTS="$(find "${SRC_DIR}/target/linux/mediatek" -type f -name '*nokia-ea0326gmp*.dts' 2>/dev/null | head -n1)"
+    if [ -z "${NOKIA_DTS}" ] || [ ! -f "${NOKIA_DTS}" ]; then
+      echo "ERROR: 找不到 Nokia EA0326GMP 的 DTS"
+      exit 1
+    fi
+    echo "==== 补丁：Nokia EA0326GMP ubi  扩容 ===="
+    echo ">>> DTS: ${NOKIA_DTS}"
+
+    # 1) 按 label 删除 Aos-net / bvasPlugin 分区
+    perl -0pi -e 's/[ \t]*partition\@[0-9a-fA-F]+ \{\s*label = "(?:Aos-net|bvasPlugin)";.*?\};\n(?:[ \t]*\n)?//gs' "${NOKIA_DTS}"
+
+    # 2) 按 label 改写 ubi：节点名、compatible、reg
+    perl -0pi -e 's/partition\@[0-9a-fA-F]+ \{(\s*)(?:compatible = "linux,ubi";\s*)?label = "ubi";(\s*)reg = <[^>]*>;/partition\@980000 {$1compatible = "linux,ubi";$1label = "ubi";$2reg = <0x980000 0x7680000>;/' "${NOKIA_DTS}"
+
+    echo ">>> 补丁后的分区信息："
+    grep -n -E 'partition@|label =|compatible = "linux,ubi"|reg = <0x' "${NOKIA_DTS}"
+
+    grep -q 'reg = <0x980000 0x7680000>;' "${NOKIA_DTS}" \
+      || { echo "ERROR: Nokia ubi 大小未修改成功"; exit 1; }
+    grep -q 'compatible = "linux,ubi";' "${NOKIA_DTS}" \
+      || { echo "ERROR: Nokia ubi 缺少 compatible"; exit 1; }
+    if grep -q -E 'label = "(Aos-net|bvasPlugin)"' "${NOKIA_DTS}"; then
+      echo "ERROR: Aos-net/bvasPlugin 未删除干净"; exit 1
+    fi
+    [ "$(grep -c 'partition@980000' "${NOKIA_DTS}")" -eq 1 ] \
+      || { echo "ERROR: partition@980000 节点数量不是 1"; exit 1; }
+    echo ">>> Nokia EA0326GMP ubi 扩容完成"
+    ;;
+esac
+
+#=================================================
+# [5/8] 写入并规范化自定义 Feeds
+#=================================================
+
+echo "==== [5/8] 规范化自定义 Feeds ===="
 
 # scripts/feeds 优先读取 feeds.conf；不存在时才读取 feeds.conf.default。
 # 必须修改实际生效的文件，不能只修改 feeds.conf.default。
@@ -149,41 +269,35 @@ if [ ! -f "${FEEDS_FILE}" ]; then
   exit 1
 fi
 
-python3 - "${FEEDS_FILE}" "${PASSWALL_COMMIT}" "${PASSWALL_PACKAGES_COMMIT}" "${APPFILTER_COMMIT}" "${KENZOK8_COMMIT}" <<'PY'
+python3 - "${FEEDS_FILE}" <<'PY'
 import pathlib
 import re
 import sys
 
 path = pathlib.Path(sys.argv[1])
-passwall_commit = sys.argv[2]
-passwall_packages_commit = sys.argv[3]
-appfilter_commit = sys.argv[4]
-kenzok8_commit = sys.argv[5]
 lines = path.read_text().splitlines()
 
-# feeds.conf 的版本钉住语法：
-#   src-git <名> <地址>;<分支>   —— 分号后面只能是分支名（不能是提交号）
-#   src-git <名> <地址>^<提交>   —— ^ 后面才是提交号，feeds 脚本会 clone 后 checkout 到该提交
-# 四个自定义 Feed 全部钉住 2026-06-29 及之前的提交（版本逐个核对过，见 PREP-REPORT.md）：
-#   passwall          —— luci-app-passwall 26.6.2-r1（与原固件一致）
-#   passwall_packages —— sing-box 1.13.14-1 / chinadns-ng 2025.08.09-1（与原固件一致）
-#   appfilter         —— luci-app-oaf 6.1.4-r1（与原固件一致；luci feed 里没有 oaf，
-#                        不钉住的话现在 HEAD 已经是 7.0-r3，会漂）
-#   kenzok8           —— 只为 luci-app-ddnsto 4.2.2-r1 + ddnsto（luci / LEDE 本体 /
-#                        packages feed 三处都没有 ddnsto，只有这个聚合源里有且版本对得上）。
-#                        它同时自带 luci-theme-argon、smartdns 等与 luci feed 重名的包，
-#                        所以必须排在所有 Feed 最后（feeds 按先列优先），只让它补缺。
+# 自定义 Feed（全部拉最新，不钉版；构建日志会打印实际 HEAD）：
+#   passwall          —— 最新版 PassWall（含 Xray 组件要求，见 Go 覆盖一节）
+#   passwall_packages —— 最新版 sing-box / xray-core 等
+#   openclash         —— vernesong 官方源（luci feed 里自带的是旧版
+#                        0.46.137，本线用官方最新版，见后面的去重处理）
+# 不加的 Feed 及原因：
+#   luci_theme_argon（jerrykuku）—— 与 luci feed 自带 Argon 重名；
+#     本线用 luci feed 的 2.4.3（已核对），不加这个 feed。
+#   appfilter（destan19）—— main 的插件集里没有 oaf，不需要；
+#     以后若加回 oaf，必须同时恢复复刻线的 appfilter 去重逻辑。
+#   kenzok8 —— main 的插件集里没有 ddnsto，不需要；它自带大量重名包，
+#     加进来只会增加重复定义风险。AirConnect 改走小包注入（见 [6/8]）。
 managed = {
-    "passwall": f"https://github.com/Openwrt-Passwall/openwrt-passwall^{passwall_commit}",
-    "passwall_packages": f"https://github.com/Openwrt-Passwall/openwrt-passwall-packages^{passwall_packages_commit}",
-    "appfilter": f"https://github.com/destan19/OpenAppFilter^{appfilter_commit}",
-    "kenzok8": f"https://github.com/kenzok8/openwrt-packages^{kenzok8_commit}",
+    "passwall": "https://github.com/Openwrt-Passwall/openwrt-passwall",
+    "passwall_packages": "https://github.com/Openwrt-Passwall/openwrt-passwall-packages",
+    "openclash": "https://github.com/vernesong/OpenClash",
 }
 
 # luci feed 必须切到 openwrt-24.10 分支：19ee13283 的 feeds.conf.default 里
 # 生效的是 ;openwrt-25.12，;openwrt-24.10 那行是注释掉的备选。
-# 原固件的 LuCI 是 openwrt-24.10 branch（页脚 25.260.20797~ae8b040），
-# Argon 2.4.3 也在这个分支的 luci feed 里（25.12 线是 3.x）。
+# 轻量底子的 LuCI 就是 24.10 分支，Argon 2.4.3 也在这个分支里。
 LUCI_LINE = "src-git luci https://github.com/coolsnowwolf/luci.git;openwrt-24.10"
 
 feed_line = re.compile(
@@ -264,7 +378,7 @@ for name in managed:
 if "luci" not in check_seen:
     raise SystemExit("ERROR: 缺少 luci Feed")
 
-print(">>> Feed 名称无重复，luci 已切到 openwrt-24.10，四个自定义 Feed 均已配置")
+print(">>> Feed 名称无重复，luci 已切到 openwrt-24.10，三个自定义 Feed 均已配置")
 PY
 
 echo ">>> 生效的 Feed 配置文件: ${FEEDS_FILE}"
@@ -272,69 +386,155 @@ grep -nE '^[[:space:]]*src-' "${FEEDS_FILE}" || true
 unset FEEDS_FILE
 
 #=================================================
-# [4/6] 更新并安装所有 Feeds
+# [6/8] 更新 Feeds + Go 工具链覆盖 + AirConnect 注入 + 安装 Feeds
 #=================================================
 
-echo "==== [4/6] 更新并安装所有 Feeds ===="
+echo "==== [6/8] 更新并安装所有 Feeds ===="
 
 cd "${SRC_DIR}"
 
 ./scripts/feeds update -a
 
+echo ">>> 本次构建实际拉取的插件 Feed 版本（不钉版，这里留痕）："
+for feed_name in passwall passwall_packages openclash; do
+  if [ -d "${SRC_DIR}/feeds/${feed_name}/.git" ]; then
+    echo ">>> ${feed_name}: $(git -C "${SRC_DIR}/feeds/${feed_name}" log -1 --format='%H %ci')"
+  fi
+done
+
+# ---------- Go 工具链覆盖 ----------
+# packages feed 是浮动的：写这段时它已经自带 Go 1.27.4，但浮动意味着
+# 哪天回退或漂移都会让 Xray 编译结果不可控，所以这里把 lang/golang
+# 明确覆盖为 GOLANG_OVERRIDE_COMMIT 的版本（已核对为 Go 1.27.4），
+# 并在覆盖后断言大版本 >= 1.27，不满足直接报错。
+echo "==== 覆盖树内 Go 工具链到 1.27+ ===="
+GOLANG_TMP="$(mktemp -d)"
+git init -q "${GOLANG_TMP}/pkg"
+cd "${GOLANG_TMP}/pkg"
+git remote add origin "${GOLANG_OVERRIDE_REPO}"
+git fetch -q --depth 1 origin "${GOLANG_OVERRIDE_COMMIT}"
+git checkout -q FETCH_HEAD
+if [ ! -f "${GOLANG_TMP}/pkg/lang/golang/golang/Makefile" ]; then
+  echo "ERROR: 覆盖源里找不到 lang/golang/golang/Makefile"
+  exit 1
+fi
+rm -rf "${SRC_DIR}/feeds/packages/lang/golang"
+cp -a "${GOLANG_TMP}/pkg/lang/golang" "${SRC_DIR}/feeds/packages/lang/golang"
+cd "${SRC_DIR}"
+rm -rf "${GOLANG_TMP}"
+GO_MK="${SRC_DIR}/feeds/packages/lang/golang/golang/Makefile"
+GO_MM="$(grep -E '^GO_VERSION_MAJOR_MINOR:=' "${GO_MK}" | cut -d= -f2)"
+echo ">>> 覆盖后 golang 版本: $(grep -E '^GO_VERSION_(MAJOR_MINOR|PATCH):=' "${GO_MK}" | tr '\n' ' ')"
+if [ "${GO_MM}" != "1.27" ]; then
+  echo "ERROR: 覆盖后的 Go 大版本是 ${GO_MM}，不是要求的 1.27（Xray 需要 Go 1.27+）"
+  exit 1
+fi
+echo ">>> Go 工具链覆盖完成（1.27.x）"
+
+# ---------- AirConnect 注入 ----------
+# airconnect / luci-app-airconnect 在 coolsnowwolf 的 luci、packages
+# 以及 passwall / openclash / kenzok8/openwrt-packages 里都没有
+#（逐个查过）；只有 kenzok8/small-package 里有（sbwml 维护）。
+# 不整包引入 small-package feed（重名包太多），只把这两个目录
+# 复制进 package/ 作为本地包。依赖已核对齐全：jansson 在 LEDE
+# 本体 package/libs，libupnp / libflac / shine 在 packages feed。
+echo "==== 注入 AirConnect 本地包 ===="
+AC_TMP="$(mktemp -d)"
+git init -q "${AC_TMP}/sp"
+cd "${AC_TMP}/sp"
+git remote add origin "${SMALL_PACKAGE_REPO}"
+git fetch -q --depth 1 origin "${SMALL_PACKAGE_COMMIT}"
+git checkout -q FETCH_HEAD
+for ac_pkg in airconnect luci-app-airconnect; do
+  if [ ! -f "${AC_TMP}/sp/${ac_pkg}/Makefile" ]; then
+    echo "ERROR: small-package 源里找不到 ${ac_pkg}"
+    exit 1
+  fi
+  rm -rf "${SRC_DIR}/package/${ac_pkg}"
+  cp -a "${AC_TMP}/sp/${ac_pkg}" "${SRC_DIR}/package/${ac_pkg}"
+done
+cd "${SRC_DIR}"
+rm -rf "${AC_TMP}"
+echo ">>> AirConnect 已注入 package/（airconnect + luci-app-airconnect）"
+
+# ---------- 安装 Feeds ----------
 ./scripts/feeds install -a
 
-#=================================================
-# [5/6] 去除重复的 open-app-filter 定义（不打补丁）
-#=================================================
-
-echo "==== [5/6] 去除重复的 open-app-filter 定义 ===="
-
-# kmod-oaf 和 appfilter 被两个 feed 各定义了一份——
-# packages feed 的 net/open-app-filter（已核对：2026-06 的 packages feed 里
-# 同样有 KernelPackage/oaf + Package/appfilter）和 destan19 的 appfilter feed
-#（oaf 目录是第二份 kmod-oaf，open-app-filter 目录是第二份 appfilter）。
-# 重复定义会让 defconfig 丢弃 kmod-oaf 符号，oaf.ko 编出来了但 ipk 没打包，
-# 安装阶段报 "cannot find dependency kmod-oaf for appfilter"（主线构建 #4）。
-# 这里删掉 appfilter feed 里的两份重复定义，只留它的 luci-app-oaf；
-# kmod-oaf / appfilter 由 packages feed 提供。
-for oaf_dup in oaf open-app-filter; do
-  rm -rf "${SRC_DIR}/feeds/appfilter/${oaf_dup}"
-  rm -rf "${SRC_DIR}/package/feeds/appfilter/${oaf_dup}"
-done
-if [ ! -e "${SRC_DIR}/package/feeds/appfilter/luci-app-oaf" ]; then
-  echo "错误：luci-app-oaf 不在 package/feeds/appfilter 下，feeds 安装可能不完整"
+# ---------- OpenClash 去重：用 vernesong 官方源替换 luci feed 自带旧版 ----------
+# luci feed（openwrt-24.10）自带 luci-app-openclash 0.46.137，
+# vernesong 官方 feed 是最新版（核对时 0.48.002）。两个同名包不能并存：
+# install -a 时 luci feed 排在前面会先占位，这里把 luci feed 的安装
+# 链接撤掉，强制从 openclash feed 重新安装，并在下面校验版本来源。
+echo "==== OpenClash 去重（保留 vernesong 官方源）===="
+if [ -e "${SRC_DIR}/package/feeds/luci/luci-app-openclash" ]; then
+  rm -rf "${SRC_DIR}/package/feeds/luci/luci-app-openclash"
+  ./scripts/feeds install -f -p openclash luci-app-openclash
+fi
+if [ ! -e "${SRC_DIR}/package/feeds/openclash/luci-app-openclash" ]; then
+  echo "ERROR: luci-app-openclash 没有从 openclash feed 安装成功"
   exit 1
 fi
-if [ ! -e "${SRC_DIR}/package/feeds/packages/open-app-filter" ]; then
-  echo "错误：packages feed 的 open-app-filter 不在 package/feeds/packages 下"
-  exit 1
-fi
-echo ">>> 已删除 appfilter feed 中重复的 oaf / open-app-filter 定义"
-
-# 注意：本分支不打主线的 001/002 补丁。那两个补丁修的是内核 6.15 改名删除的
-# 函数（del_timer_sync -> timer_delete_sync、from_timer -> timer_container_of），
-# 本分支内核是 6.12，旧名字就是原生 API，新名字在 6.12 头文件里根本不存在，
-# 打上反而编不过。6.12 + 当时的 open-app-filter 是博主原版的组合，已被原版证明可编。
-# 如果以后这条线换到 6.15+ 内核，再把主线 patches/ 的补丁抄回来。
-
-# ddnsto 只能来自 kenzok8 feed，这里顺手验一下它真的装上了
-if [ ! -e "${SRC_DIR}/package/feeds/kenzok8/luci-app-ddnsto" ]; then
-  echo "错误：luci-app-ddnsto 不在 package/feeds/kenzok8 下，feeds 安装可能不完整"
-  exit 1
-fi
-echo ">>> luci-app-ddnsto 已就位（kenzok8 feed）"
+grep -E '^PKG_VERSION' "${SRC_DIR}/package/feeds/openclash/luci-app-openclash/Makefile" | head -1
+echo ">>> OpenClash 已确认来自 vernesong 官方 feed"
 
 #=================================================
-# [6/6] 校验 Argon 主题（用 luci feed 自带的，不再单独拉源码）
+# [7/8] 编译 Mihomo Meta ARM64（H3C NX30 Pro 跳过，与 main 一致）
 #=================================================
 
-echo "==== [6/6] 校验 Argon 主题 ===="
+if [ "${DEVICE:-}" != "h3c_magic-nx30-pro" ]; then
 
-# 主线把 Argon 单独克隆到 package/，是因为它的复刻目标是 3.2.0（luci master 线），
-# 且独立主题仓库当 Feed 用会让 feeds 索引失败。
-# 本分支目标是原固件的 Argon 2.4.3-r20250722，它就是 luci feed openwrt-24.10
-# 分支自带的 themes/luci-theme-argon（PKG_VERSION 2.4.3 / PKG_RELEASE 20250722，
-# 已逐字核对），原版就是从这个 feed 编出来的，直接用 feed 的即可。
+echo "==== [7/8] 准备 Mihomo Meta 核心 ===="
+
+cd "${SRC_DIR}"
+
+rm -rf mihomo
+
+git clone \
+  --depth=1 \
+  --single-branch \
+  --branch Meta \
+  https://github.com/MetaCubeX/mihomo.git \
+  mihomo
+
+cd "${SRC_DIR}/mihomo"
+echo ">>> Mihomo Commit: $(git rev-parse --short HEAD)"
+
+echo "==== 下载 Mihomo Go 依赖 ===="
+go mod download
+
+echo "==== 编译 Mihomo Meta 核心（ARM64）===="
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+  go build -tags with_gvisor -trimpath -ldflags "-s -w" \
+  -o "${SRC_DIR}/clash_meta"
+
+if [ ! -f "${SRC_DIR}/clash_meta" ]; then
+  echo "ERROR: Mihomo 编译失败，找不到 clash_meta"
+  exit 1
+fi
+if ! file "${SRC_DIR}/clash_meta" | grep -E "ARM aarch64|ARM64" >/dev/null 2>&1; then
+  echo "ERROR: clash_meta 不是 ARM64/aarch64 可执行文件"
+  file "${SRC_DIR}/clash_meta"
+  exit 1
+fi
+
+mkdir -p "${SRC_DIR}/files/etc/openclash/core"
+cp "${SRC_DIR}/clash_meta" "${SRC_DIR}/files/etc/openclash/core/clash_meta"
+chmod 0755 "${SRC_DIR}/files/etc/openclash/core/clash_meta"
+echo ">>> Mihomo ARM64 核心编译并安装成功"
+
+cd "${SRC_DIR}"
+
+else
+  echo "==== [7/8] H3C NX30 Pro：跳过 Mihomo Meta 核心编译和安装 ===="
+fi
+
+#=================================================
+# [8/8] 关键包来源校验（缺了就报错，不静默丢包）
+#=================================================
+
+echo "==== [8/8] 校验关键包来源 ===="
+
+# Argon：用 luci feed 自带的 2.4.3-r20250722（已逐字核对）
 ARGON_MK="${SRC_DIR}/package/feeds/luci/luci-theme-argon/Makefile"
 if [ ! -f "${ARGON_MK}" ]; then
   echo "错误：luci feed 里找不到 luci-theme-argon，feeds 安装可能不完整"
@@ -342,10 +542,27 @@ if [ ! -f "${ARGON_MK}" ]; then
 fi
 grep -E '^PKG_VERSION|^PKG_RELEASE' "${ARGON_MK}"
 if ! grep -q '^PKG_VERSION:=2.4.3' "${ARGON_MK}"; then
-  echo "错误：luci feed 的 Argon 版本不是 2.4.3，与原固件对不上"
+  echo "错误：luci feed 的 Argon 版本不是 2.4.3"
   exit 1
 fi
 echo ">>> Argon 2.4.3 已就位（luci feed openwrt-24.10 分支）"
+
+# PassWall 本体
+if [ ! -e "${SRC_DIR}/package/feeds/passwall/luci-app-passwall" ]; then
+  echo "错误：luci-app-passwall 不在 package/feeds/passwall 下"
+  exit 1
+fi
+grep -E '^PKG_VERSION' "${SRC_DIR}/package/feeds/passwall/luci-app-passwall/Makefile" | head -1
+echo ">>> luci-app-passwall 已就位（passwall feed 最新版）"
+
+# AirConnect 注入结果
+for ac_pkg in airconnect luci-app-airconnect; do
+  if [ ! -f "${SRC_DIR}/package/${ac_pkg}/Makefile" ]; then
+    echo "错误：${ac_pkg} 注入失败，package/ 里找不到"
+    exit 1
+  fi
+done
+echo ">>> AirConnect 本地包已就位"
 
 #=================================================
 # 完成
