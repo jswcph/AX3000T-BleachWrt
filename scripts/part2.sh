@@ -1,101 +1,261 @@
 #!/bin/bash
 #=================================================
-# part2.sh — 24.10 线
-# 功能：合并 通用配置 + 设备配置 生成 .config
-#       写入默认系统设置覆盖目录 files/
-#       执行 defconfig 解析依赖 + 硬校验关键包（丢了就报错，不静默）
+# part2.sh（Lede-lite 轻量线）
+# 拼接设备配置 + 复制自定义文件 + 生成 .config + 硬性校验
+#
+# 校验原则：base.config 里要求编入的每个软件包，defconfig 之后必须
+# 真的在 .config 里是 =y；设备配置里明确关掉的软件包，必须真的
+# 没被选上。任何一项不符 → 立即报错终止，绝不静默丢包
+#（复刻线和 main 都吃过符号被静默丢弃的亏：39 个下划线符号、
+# dnsmasq-full 被设备配置关掉，都是没校验才漏过去的）。
 #=================================================
 set -e
 
-SRC_DIR="${SRC_DIR:-$(pwd)/openwrt}"
-BASE_DIR="$GITHUB_WORKSPACE"   # 仓库根目录（本地调试可自行改成绝对路径）
-[ -z "$BASE_DIR" ] && BASE_DIR="$(pwd)"
+BASE_DIR="${BASE_DIR:-$GITHUB_WORKSPACE}"
+SRC_DIR="${SRC_DIR:-${BASE_DIR}/openwrt}"
 
-if [ -z "${DEVICE}" ]; then
-  echo "错误：未指定 DEVICE 环境变量（例如 export DEVICE=xiaomi_mi-router-ax3000t）"
+if [ -z "${DEVICE:-}" ]; then
+  echo "ERROR: DEVICE 环境变量为空"
   exit 1
 fi
 
 DEVICE_CONFIG="${BASE_DIR}/config/devices/${DEVICE}.config"
-if [ ! -f "${DEVICE_CONFIG}" ]; then
-  echo "错误：找不到设备配置文件 ${DEVICE_CONFIG}"
-  echo "请检查 config/devices/ 目录下是否有对应的 .config 文件"
+BASE_CONFIG="${BASE_DIR}/config/base.config"
+
+echo "==============================================="
+echo "      Lede-lite part2"
+echo "==============================================="
+echo ">>> 工作目录: ${BASE_DIR}"
+echo ">>> 源码目录: ${SRC_DIR}"
+echo ">>> 编译设备: ${DEVICE}"
+echo ">>> 基础配置: ${BASE_CONFIG}"
+echo ">>> 设备配置: ${DEVICE_CONFIG}"
+
+#=================================================
+# [1/5] 生成设备 .config（base + 设备配置拼接，设备行在后、可覆盖）
+#=================================================
+
+echo "==== [1/5] 生成设备 .config ===="
+
+if [ ! -d "${SRC_DIR}" ]; then
+  echo "ERROR: 找不到源码目录 ${SRC_DIR}"
   exit 1
 fi
 
-echo "==== 写入通用配置 + 设备配置：${DEVICE} ===="
-cat "${BASE_DIR}/config/base.config" "${DEVICE_CONFIG}" > "${SRC_DIR}/.config"
+if [ ! -f "${BASE_CONFIG}" ]; then
+  echo "ERROR: 找不到基础配置 ${BASE_CONFIG}"
+  exit 1
+fi
 
-echo "==== 写入默认系统设置覆盖目录 files/ ===="
-rm -rf "${SRC_DIR}/files"
-mkdir -p "${SRC_DIR}/files"
-cp -r "${BASE_DIR}/files/." "${SRC_DIR}/files/"
-# 确保首次开机脚本有执行权限（git 有时不保留执行位）
-find "${SRC_DIR}/files/etc/uci-defaults" -type f -exec chmod +x {} \;
+if [ ! -f "${DEVICE_CONFIG}" ]; then
+  echo "ERROR: 找不到设备配置 ${DEVICE_CONFIG}"
+  exit 1
+fi
 
-echo "==== 执行 make defconfig 解析依赖 ===="
+cat "${BASE_CONFIG}" > "${SRC_DIR}/.config"
+
+echo "" >> "${SRC_DIR}/.config"
+echo "#=================================================" >> "${SRC_DIR}/.config"
+echo "# Device Config: ${DEVICE}" >> "${SRC_DIR}/.config"
+echo "#=================================================" >> "${SRC_DIR}/.config"
+
+cat "${DEVICE_CONFIG}" >> "${SRC_DIR}/.config"
+
+echo ">>> .config 已生成"
+
+#=================================================
+# [2/5] 复制自定义 files（主题/背景/Argon 默认/LAN/WiFi/插件默认关）
+#=================================================
+
+echo "==== [2/5] 复制自定义 files ===="
+
+if [ -d "${BASE_DIR}/files" ]; then
+  rm -rf "${SRC_DIR}/files"
+  cp -a "${BASE_DIR}/files" "${SRC_DIR}/files"
+  echo ">>> 自定义 files 已复制到源码"
+else
+  echo "ERROR: 找不到自定义 files 目录 ${BASE_DIR}/files"
+  exit 1
+fi
+
+# Mihomo 核心写回（与 main 一致）：part1 把编好的 clash_meta 放在源码
+# 根目录，这里在 files 覆盖之后再放回去；H3C 机型不编 OpenClash，
+# 直接删掉 files 里的 openclash 目录。
+if [ "${DEVICE:-}" != "h3c_magic-nx30-pro" ]; then
+  if [ -f "${SRC_DIR}/clash_meta" ]; then
+    mkdir -p "${SRC_DIR}/files/etc/openclash/core"
+    cp "${SRC_DIR}/clash_meta" "${SRC_DIR}/files/etc/openclash/core/clash_meta"
+    chmod 0755 "${SRC_DIR}/files/etc/openclash/core/clash_meta"
+    echo ">>> Mihomo 核心已写回 files"
+  else
+    echo "ERROR: 找不到 ${SRC_DIR}/clash_meta，part1 的 Mihomo 编译可能失败"
+    exit 1
+  fi
+else
+  rm -rf "${SRC_DIR}/files/etc/openclash"
+  echo ">>> H3C 机型：已移除 files/etc/openclash"
+fi
+
+#=================================================
+# [3/5] 生成最终 .config
+#=================================================
+
+echo "==== [3/5] 执行 make defconfig ===="
+
 cd "${SRC_DIR}"
 make defconfig
 
-echo "==== 硬校验：关键包和内核必须选上（防 #5 静默丢包重演）===="
-# #5 的教训：base.config 里下划线写法的包名被 kconfig 静默忽略，
-# 构建全程绿灯，出的是缺插件的固件。这里逐个核对，缺一个就报错停掉。
-REQUIRED_SYMBOLS="
-CONFIG_LINUX_6_12=y
-CONFIG_PACKAGE_luci-app-passwall=y
-CONFIG_PACKAGE_luci-app-oaf=y
-CONFIG_PACKAGE_luci-app-turboacc=y
-CONFIG_PACKAGE_luci-app-ddnsto=y
-CONFIG_PACKAGE_luci-app-eqos=y
-CONFIG_PACKAGE_luci-app-mwan3=y
-CONFIG_PACKAGE_luci-app-ttyd=y
-CONFIG_PACKAGE_luci-app-zerotier=y
-CONFIG_PACKAGE_luci-app-wechatpush=y
-CONFIG_PACKAGE_luci-app-syncdial=y
-CONFIG_PACKAGE_luci-app-ddns=y
-CONFIG_PACKAGE_luci-app-package-manager=y
-CONFIG_PACKAGE_luci-app-arpbind=y
-CONFIG_PACKAGE_luci-app-autoreboot=y
-CONFIG_PACKAGE_luci-app-firewall=y
-CONFIG_PACKAGE_luci-app-upnp=y
-CONFIG_PACKAGE_luci-theme-argon=y
-CONFIG_PACKAGE_sing-box=y
-CONFIG_PACKAGE_chinadns-ng=y
-CONFIG_PACKAGE_dnsmasq-full=y
-CONFIG_PACKAGE_haproxy=y
-CONFIG_PACKAGE_appfilter=y
-CONFIG_PACKAGE_kmod-oaf=y
-"
+echo ">>> defconfig 完成"
+
+#=================================================
+# [4/5] 硬性校验（核心部分，失败即终止）
+#=================================================
+
+echo "==== [4/5] 校验最终 .config ===="
+
+FINAL_CONFIG="${SRC_DIR}/.config"
+
+# ---- 4a. 按拼接顺序计算每个 CONFIG_PACKAGE_* 符号的最终意图 ----
+# 拼接语义是「后面的行覆盖前面的行」，所以逐行扫描 base + 设备配置，
+# 记住每个符号最后一次出现的指令（=y 或 is not set）及其来源文件。
+#   最终意图 =y           → .config 里必须恰好是 =y
+#   最终意图 = 关、且最后一次指令来自「设备配置」
+#                         → .config 里必须不是 =y
+# base.config 里自己的禁用行不做反向校验：有些组件（如 chinadns-ng）
+# 是 PassWall 的硬依赖，会被依赖关系重新选上，main 的禁用块里这类
+# 历史行不少，逐行反查只会误报；真正要防的漂移由 4c 的黑名单兜底。
+EFFECTIVE="$(mktemp)"
+trap 'rm -f "${EFFECTIVE}"' EXIT
+
+awk '
+  FNR == 1 { src = (FILENAME ~ /devices/) ? "device" : "base" }
+  /^# (CONFIG_[A-Za-z0-9_-]+) is not set[[:space:]]*$/ {
+    line = $0
+    sub(/^# /, "", line); sub(/ is not set.*$/, "", line)
+    state[line] = "unset"; from[line] = src; next
+  }
+  /^(CONFIG_[A-Za-z0-9_-]+)=y[[:space:]]*$/ {
+    line = $0; sub(/=y.*$/, "", line)
+    state[line] = "y"; from[line] = src; next
+  }
+  END { for (s in state) print state[s], from[s], s }
+' "${BASE_CONFIG}" "${DEVICE_CONFIG}" > "${EFFECTIVE}"
+
 MISSING=""
-for sym in ${REQUIRED_SYMBOLS}; do
-  if ! grep -q "^${sym}$" .config; then
-    MISSING="${MISSING} ${sym}"
+WRONGLY_ON=""
+while read -r st src sym; do
+  case "${sym}" in
+    CONFIG_PACKAGE_*) ;;
+    *) continue ;;
+  esac
+  if [ "${st}" = "y" ]; then
+    if ! grep -qx "${sym}=y" "${FINAL_CONFIG}"; then
+      MISSING="${MISSING} ${sym}"
+    fi
+  elif [ "${st}" = "unset" ] && [ "${src}" = "device" ]; then
+    if grep -qx "${sym}=y" "${FINAL_CONFIG}"; then
+      WRONGLY_ON="${WRONGLY_ON} ${sym}"
+    fi
   fi
-done
-# 原版没有、LEDE 默认会塞进来的包，必须保持未选
-UNWANTED_SYMBOLS="
-CONFIG_PACKAGE_luci-app-ssr-plus=y
-CONFIG_PACKAGE_luci-app-vlmcsd=y
-CONFIG_PACKAGE_luci-app-filetransfer=y
-CONFIG_PACKAGE_luci-app-nlbwmon=y
-CONFIG_PACKAGE_luci-app-vsftpd=y
-CONFIG_PACKAGE_luci-app-wol=y
-CONFIG_PACKAGE_luci-app-accesscontrol=y
-CONFIG_PACKAGE_luci-theme-design=y
-CONFIG_PACKAGE_luci-app-smartdns=y
-CONFIG_PACKAGE_smartdns=y
-"
-for sym in ${UNWANTED_SYMBOLS}; do
-  if grep -q "^${sym}$" .config; then
-    MISSING="${MISSING} UNWANTED:${sym}"
-  fi
-done
+done < "${EFFECTIVE}"
+
 if [ -n "${MISSING}" ]; then
-  echo "ERROR: defconfig 后关键配置缺失/多余，停止构建：${MISSING}"
-  echo ">>> 可能原因：24.10 树里缺对应 feed/包（如 ddnsto/eqos/turboacc），或符号名不对。"
-  echo ">>> 先查 feed，再改 base.config，不要放过让构建继续。"
+  echo "ERROR: 以下要求编入的软件包在 defconfig 后丢失（符号不存在或依赖不满足）："
+  for s in ${MISSING}; do echo "  - ${s}"; done
   exit 1
 fi
-echo ">>> 硬校验通过：内核 6.12 + 关键包 24 项全部选上，多余包均未选"
+echo ">>> 要求编入的软件包全部在 .config 中确认 =y"
 
-echo ">>> part2.sh 执行完毕，当前编译设备：${DEVICE}"
+if [ -n "${WRONGLY_ON}" ]; then
+  echo "ERROR: 以下被设备配置明确关掉的软件包仍被选上了："
+  for s in ${WRONGLY_ON}; do echo "  - ${s}"; done
+  exit 1
+fi
+echo ">>> 设备配置关掉的软件包确认均未选上"
+
+# ---- 4b. 固定校验 ----
+# 内核版本：轻量底子必须是 6.12
+if ! grep -qx 'CONFIG_LINUX_6_12=y' "${FINAL_CONFIG}"; then
+  echo "ERROR: 最终内核不是 6.12（轻量底子漂移）"
+  exit 1
+fi
+echo ">>> 内核 6.12 已确认"
+
+# 品牌名：base.config 的 CONFIG_VERSION_DIST 必须真的生效
+if ! grep -qx 'CONFIG_VERSION_DIST="Lede-lite"' "${FINAL_CONFIG}"; then
+  echo "ERROR: 固件版本名不是 Lede-lite（CONFIG_VERSION_DIST 未生效）"
+  exit 1
+fi
+echo ">>> 固件版本名 Lede-lite 已确认"
+
+# ZRAM：zram-swap 的内核模块必须在（256MB 机型的内存兜底）
+if ! grep -qx 'CONFIG_PACKAGE_kmod-zram=y' "${FINAL_CONFIG}"; then
+  echo "ERROR: kmod-zram 没有被选上，zram-swap 无法工作"
+  exit 1
+fi
+echo ">>> ZRAM 已确认"
+
+# SmartDNS 组件：用户明确不要，PassWall 最新版 feed 默认却是开的
+if grep -qx 'CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SmartDNS=y' "${FINAL_CONFIG}"; then
+  echo "ERROR: PassWall 的 SmartDNS 组件被选上了（要求关闭）"
+  exit 1
+fi
+echo ">>> PassWall SmartDNS 组件确认关闭"
+
+# PassWall 启用时，Xray 组件与内核必须真的在（这是加 Go 1.27 的原因）
+if grep -qx 'CONFIG_PACKAGE_luci-app-passwall=y' "${FINAL_CONFIG}"; then
+  for sym in CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray CONFIG_PACKAGE_xray-core CONFIG_PACKAGE_sing-box; do
+    if ! grep -qx "${sym}=y" "${FINAL_CONFIG}"; then
+      echo "ERROR: PassWall 已启用，但 ${sym} 没有被选上"
+      exit 1
+    fi
+  done
+  echo ">>> PassWall + Xray + sing-box 已确认"
+fi
+
+# dnsmasq-full：OpenClash / PassWall 的 DNS 基础。
+# 单独点名校验一次——这个符号就是当年被 NX30 Pro 设备配置
+# 一行「is not set」静默关掉、导致过故障的那个。
+if ! grep -qx 'CONFIG_PACKAGE_dnsmasq-full=y' "${FINAL_CONFIG}"; then
+  echo "ERROR: dnsmasq-full 没有被选上（检查设备配置里是否有它的禁用行）"
+  exit 1
+fi
+echo ">>> dnsmasq-full 已确认"
+
+# ---- 4c. 黑名单：这些包不许出现在固件里 ----
+UNWANTED="
+CONFIG_PACKAGE_luci-app-ssr-plus
+CONFIG_PACKAGE_luci-app-vlmcsd
+CONFIG_PACKAGE_luci-app-filetransfer
+CONFIG_PACKAGE_luci-app-nlbwmon
+CONFIG_PACKAGE_vsftpd
+CONFIG_PACKAGE_luci-app-wol
+CONFIG_PACKAGE_luci-app-accesscontrol
+CONFIG_PACKAGE_luci-theme-design
+CONFIG_PACKAGE_smartdns
+CONFIG_PACKAGE_luci-app-smartdns
+"
+FOUND_UNWANTED=""
+for sym in ${UNWANTED}; do
+  if grep -qx "${sym}=y" "${FINAL_CONFIG}"; then
+    FOUND_UNWANTED="${FOUND_UNWANTED} ${sym}"
+  fi
+done
+if [ -n "${FOUND_UNWANTED}" ]; then
+  echo "ERROR: 以下不想要的软件包被选上了（多半是 LEDE 树默认项漏网）："
+  for s in ${FOUND_UNWANTED}; do echo "  - ${s}"; done
+  exit 1
+fi
+echo ">>> 黑名单软件包确认均未出现"
+
+#=================================================
+# [5/5] 完成
+#=================================================
+
+echo "==== [5/5] part2 完成 ===="
+grep -E '^CONFIG_TARGET.*DEVICE.*=y' "${FINAL_CONFIG}" || true
+grep -E 'CONFIG_PACKAGE_(luci-app-passwall|luci-app-openclash|luci-theme-argon|luci-app-package-manager|airconnect|zram-swap)=y' "${FINAL_CONFIG}" || true
+
+echo "==============================================="
+echo "       part2.sh 执行完毕"
+echo "==============================================="
