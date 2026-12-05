@@ -1,222 +1,173 @@
-name: Build BleachWrt 24.10 AX3000T
+name: Build Lede-lite
 
 on:
   workflow_dispatch:
     inputs:
+      device:
+        description: 'Device config name under config/devices (without .config)'
+        required: true
+        default: 'h3c_magic-nx30-pro'
       lede_commit:
-        description: 'LEDE 源码提交（默认钉住 2026-06-28 的 19ee13283，24.10 版原固件同一时间点）'
-        required: false
+        description: 'LEDE source commit to build (light base, do not change casually)'
+        required: true
         default: '19ee132838ed55d1fbf32fdc59437b2df7def708'
-      passwall_commit:
-        description: 'PassWall feed 提交（默认钉住 2026-06-29，对应 26.6.2）'
-        required: false
-        default: 'f04c2c3f2fef157a200454c564d9a561cac650f3'
 
-env:
-  TZ: Asia/Shanghai
-  DEVICE: xiaomi_mi-router-ax3000t
+concurrency:
+  group: build-lede-lite-${{ inputs.device }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
+env:
+  DEVICE: ${{ inputs.device }}
+  LEDE_COMMIT: ${{ inputs.lede_commit }}
+  REPO_URL: https://github.com/coolsnowwolf/lede
+  REPO_BRANCH: master
+  TZ: Asia/Shanghai
+
 jobs:
   build:
+    name: Build ${{ inputs.device }}
     runs-on: ubuntu-22.04
-    env:
-      REPO_URL: https://github.com/coolsnowwolf/lede
-      REPO_BRANCH: master
-      LEDE_COMMIT: ${{ github.event.inputs.lede_commit || '19ee132838ed55d1fbf32fdc59437b2df7def708' }}
-      PASSWALL_COMMIT: ${{ github.event.inputs.passwall_commit || 'f04c2c3f2fef157a200454c564d9a561cac650f3' }}
-      DEVICE: xiaomi_mi-router-ax3000t
+    timeout-minutes: 600
+
     steps:
-      - name: 检出本仓库
+      - name: Checkout build scripts
         uses: actions/checkout@v4
-
-      - name: 释放磁盘空间
-        uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 2048
-          swap-size-mb: 4096
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-haskell: 'true'
-          remove-codeql: 'true'
-          build-mount-path: /mnt/build
+          fetch-depth: 1
+          path: build-repo
 
-      - name: 调整工作目录到扩容分区
-        run: |
-          sudo mkdir -p /mnt/build/work
-          sudo chown $USER:$USER /mnt/build/work
-          echo "WORKDIR=/mnt/build/work" >> "$GITHUB_ENV"
-
-      - name: Free Disk Space (Ubuntu)
+      - name: Free disk space
         uses: jlumbroso/free-disk-space@main
         with:
-          tool-cache: false
+          tool-cache: true
           android: true
           dotnet: true
           haskell: true
           large-packages: true
           docker-images: true
-          swap-storage: false
+          swap-storage: true
 
-      # 提速缓存：dl（下载的源码包）和 .ccache（已编译的目标文件）。
-      # base.config 里 CONFIG_CCACHE 开启后，ccache 目录默认就是源码根目录下的 .ccache，
-      # 下次构建直接复用，不用重新下载、重新编译工具链和没改过的包。
-      # 注意：缓存 key 按 config/** 的内容算，配置改了就重新编；ccache 和 dl 都是按内容校验的，
-      # 缓存旧了只会多一次编译，不会编错。
-      - name: 缓存下载目录 dl
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.WORKDIR }}/openwrt/dl
-          key: dl-${{ hashFiles('config/**') }}
-          restore-keys: |
-            dl-
-
-      - name: 缓存 ccache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.WORKDIR }}/openwrt/.ccache
-          key: ccache-${{ hashFiles('config/**') }}
-          restore-keys: |
-            ccache-
-
-      - name: part1 - 准备编译环境与源码
+      - name: Prepare workspace
+        shell: bash
         run: |
-          chmod +x scripts/part1.sh
-          cd "$WORKDIR" || true
-          bash "$GITHUB_WORKSPACE/scripts/part1.sh"
+          set -eux
+          sudo mkdir -p /workdir
+          sudo chown -R "$USER:$USER" /workdir
+          cp -a "$GITHUB_WORKSPACE/build-repo/." /workdir/
+          chmod +x /workdir/scripts/part1.sh /workdir/scripts/part2.sh
+          ls -la /workdir
+
+      - name: Run part1 (feeds and source)
+        shell: bash
+        working-directory: /workdir
         env:
-          SRC_DIR: ${{ env.WORKDIR }}/openwrt
-
-      - name: part2 - 写入设备与个性化配置
+          BASE_DIR: /workdir
+          SRC_DIR: /workdir/openwrt
+          GITHUB_WORKSPACE: /workdir
         run: |
-          chmod +x scripts/part2.sh
-          bash "$GITHUB_WORKSPACE/scripts/part2.sh"
+          set -eux
+          ./scripts/part1.sh
+
+      - name: Run part2 (config and checks)
+        shell: bash
+        working-directory: /workdir
         env:
-          SRC_DIR: ${{ env.WORKDIR }}/openwrt
-
-      - name: 下载编译所需依赖包
+          BASE_DIR: /workdir
+          SRC_DIR: /workdir/openwrt
+          GITHUB_WORKSPACE: /workdir
         run: |
-          set -euo pipefail
-          cd "$WORKDIR/openwrt"
-          make download -j4
-          # 删除下载目录中小于 1KB 的文件；不使用 -exec，避免转义问题
-          find dl -type f -size -1024c -print -delete
+          set -eux
+          ./scripts/part2.sh
 
-      - name: 开始编译固件
+      - name: Restore caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /workdir/openwrt/dl
+            /workdir/openwrt/.ccache
+          key: cache-lede-lite-${{ env.DEVICE }}-
+          restore-keys: |
+            cache-lede-lite-${{ env.DEVICE }}-
+
+      - name: Download packages
+        shell: bash
+        working-directory: /workdir/openwrt
         run: |
-          cd "$WORKDIR/openwrt"
-          echo "使用 $(nproc) 线程编译，设备：$DEVICE"
-          if ! make -j"$(nproc)" V=sc; then
-            echo "$(nproc)线程编译失败，降级为单线程..."
-            make -j1 V=sc
+          set -eux
+          make download -j"$(nproc)" V=s
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        id: compile
+        shell: bash
+        working-directory: /workdir/openwrt
+        run: |
+          set -eux
+          echo -e "$(nproc) thread compile"
+          if ! make -j"$(nproc)" V=s; then
+            echo "Parallel build failed, retrying single-threaded for a readable log"
+            make -j1 V=s
           fi
-        timeout-minutes: 300
 
-      # 显式保存缓存：actions/cache 的自动保存（post 步骤）在构建失败时没有执行
-      #（第 3 次失败后，第 4 次仍然 Cache not found，日志里也没有任何保存记录），
-      # 所以单独加 save 步骤并设 if: always()，编失败也把 dl 和 .ccache 存下来，
-      # 下一轮就能命中。key 与上面的恢复步骤一致；
-      # continue-on-error 保证缓存已存在时不把整个 job 标失败。
-      - name: 保存缓存 dl（失败也执行）
+      - name: Show ccache stats
         if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.WORKDIR }}/openwrt/dl
-          key: dl-${{ hashFiles('config/**') }}
-
-      - name: 保存缓存 ccache（失败也执行）
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.WORKDIR }}/openwrt/.ccache
-          key: ccache-${{ hashFiles('config/**') }}
-
-      - name: 整理固件产物
+        shell: bash
         run: |
-          set -euo pipefail
-          SRC="$WORKDIR/openwrt/bin/targets"
-          OUT="$GITHUB_WORKSPACE/firmware/${DEVICE}"
-          DATE=$(date +'%y%m%d')
+          ccache -s || true
+
+      - name: Save caches
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /workdir/openwrt/dl
+            /workdir/openwrt/.ccache
+          key: cache-lede-lite-${{ env.DEVICE }}-${{ github.run_id }}
+
+      - name: Collect firmware artifacts
+        id: meta
+        shell: bash
+        working-directory: /workdir/openwrt
+        run: |
+          set -eux
+          DATE="$(date +'%Y%m%d')"
+          RUN_SUFFIX="${DATE}-${GITHUB_RUN_NUMBER}"
+          OUT="/workdir/artifacts"
           mkdir -p "$OUT"
-          test -d "$SRC"
+          find bin/targets -type f -name '*sysupgrade*.bin' -exec ls -lh {} \;
+          SYSUPGRADE="$(find bin/targets -type f -name '*sysupgrade*.bin' | head -n1)"
+          test -n "$SYSUPGRADE"
+          FW_NAME="Lede-lite-${DEVICE}-mediatek-filogic-${DEVICE}-squashfs-sysupgrade-${RUN_SUFFIX}.bin"
+          cp -a "$SYSUPGRADE" "$OUT/$FW_NAME"
+          cp -a .config "$OUT/Lede-lite-${DEVICE}-${RUN_SUFFIX}.config.seed"
+          ls -lh "$OUT"
+          echo "date=$DATE" >> "$GITHUB_OUTPUT"
+          echo "tag=firmware-${DATE}-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "firmware_name=$FW_NAME" >> "$GITHUB_OUTPUT"
+          echo "seed_name=Lede-lite-${DEVICE}-${RUN_SUFFIX}.config.seed" >> "$GITHUB_OUTPUT"
 
-          find "$SRC" -type f \
-            \( -iname '*sysupgrade*' -o -iname '*factory*' -o -iname '*recovery*.itb' -o -iname '*.itb' -o -iname '*.img.gz' \) \
-            -print0 |
-          while IFS= read -r -d '' file; do
-            BASE=$(basename "$file")
-            CLEAN_NAME="$BASE"
-            case "$BASE" in
-              openwrt-*) CLEAN_NAME="${BASE#openwrt-}" ;;
-            esac
-            case "$CLEAN_NAME" in
-              *.img.gz)
-                NAME="${CLEAN_NAME%.img.gz}"
-                NEW_NAME="BleachWrt-${DEVICE}-${NAME}-${DATE}.img.gz"
-                ;;
-              *)
-                NAME="${CLEAN_NAME%.*}"
-                EXT="${CLEAN_NAME##*.}"
-                NEW_NAME="BleachWrt-${DEVICE}-${NAME}-${DATE}.${EXT}"
-                ;;
-            esac
-            cp "$file" "$OUT/$NEW_NAME"
-            echo "已整理：$NEW_NAME"
-          done
-
-          cp "$WORKDIR/openwrt/.config" "$OUT/BleachWrt-${DEVICE}-config-${DATE}.seed" || true
-          echo "===== 已收集固件 ====="
-          find "$OUT" -maxdepth 1 -type f -printf '%f (%s bytes)\n'
-
-      - name: 上传固件为 Artifact
+      - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-${{ env.DEVICE }}
-          path: firmware/${{ env.DEVICE }}
-          retention-days: 7
+          name: Lede-lite-${{ env.DEVICE }}-${{ steps.meta.outputs.date }}-${{ github.run_number }}
+          path: /workdir/artifacts/*
           if-no-files-found: error
+          retention-days: 30
 
-  release:
-    needs: build
-    runs-on: ubuntu-22.04
-    steps:
-      - name: 检出本仓库
-        uses: actions/checkout@v4
-
-      - name: 下载所有固件 Artifact
-        uses: actions/download-artifact@v4
-        with:
-          path: firmware
-
-      - name: 整理发布文件
-        id: meta
-        run: |
-          set -euo pipefail
-          mkdir -p release
-
-          # 使用 -print0 + read，避免 find -exec 的反斜杠转义问题
-          find firmware -type f \
-            \( -iname '*sysupgrade*' -o -iname '*factory*' -o -iname '*recovery*.itb' -o -iname '*.itb' -o -iname '*.img.gz' -o -iname '*.seed' \) \
-            -print0 |
-          while IFS= read -r -d '' file; do
-            cp -f "$file" release/
-          done
-
-          echo "===== Release 文件列表 ====="
-          find release -maxdepth 1 -type f -printf '%f (%s bytes)\n'
-          echo "tag=firmware-$(date +'%Y.%m.%d')-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-
-      - name: 发布到 Release 页面
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: BleachWrt 24.10 AX3000T 构建 ${{ steps.meta.outputs.tag }}
+          name: Lede-lite ${{ env.DEVICE }} ${{ steps.meta.outputs.tag }}
           body: |
-            复刻博主正式版 bleachwrt mini 20260629 的 AX3000T 固件。
-            LEDE 源码钉住 19ee13283（2026-06-28），luci feed 切到 openwrt-24.10 分支，内核 6.12.93，PassWall 26.6.2。
-            默认 LAN 192.168.1.1，root 密码 password，WiFi 默认开启，PassWall 等插件默认关闭，需手动开启。
-          files: release/*
+            设备：${{ env.DEVICE }}
+            版本：Lede-lite（LEDE 19ee13283 / 内核 6.12.93 / LuCI openwrt-24.10）
+            产物：${{ steps.meta.outputs.firmware_name }}、${{ steps.meta.outputs.seed_name }}
+          files: /workdir/artifacts/*
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
