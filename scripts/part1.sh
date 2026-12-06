@@ -25,6 +25,9 @@ SMALL_PACKAGE_REPO="${SMALL_PACKAGE_REPO:-https://github.com/kenzok8/small-packa
 # 宿主机 Go（编译 Mihomo 用；main 原来装 1.25.1，这里升到当前稳定版）
 HOST_GO_VERSION="${HOST_GO_VERSION:-1.27.4}"
 SRC_DIR="${SRC_DIR:-$(pwd)/openwrt}"
+# 设备支持文件（DTS/DTSI）目录：仓库根目录下的 patches/
+#（工作流里 GITHUB_WORKSPACE 指向仓库根目录；本地运行可用 PATCHES_DIR 覆盖）
+PATCHES_DIR="${PATCHES_DIR:-${GITHUB_WORKSPACE:-$(pwd)}/patches}"
 
 echo "==============================================="
 echo "      Lede-lite Build Environment"
@@ -161,13 +164,552 @@ echo ">>> LEDE 源码目录: ${SRC_DIR}"
 git log -1 --format='>>> HEAD: %H %ci %s'
 
 #=================================================
-# [4/8] 按机型应用 DTS 分区补丁（ubi 扩容）
+# [4/8] 设备支持注入 + 按机型应用 DTS 分区补丁（ubi 扩容）
 # 只有 DEVICE 匹配才执行，其他机型直接跳过，互不影响
-# 全部按内容检索替换，不依赖 patches/ 目录
+# 前半段：老树没有设备定义/DTS 的机型，从 patches/ 注入
+# （移植自 Mt7981-Lede main，细节见下方横幅注释）
+# 后半段：ubi 扩容按内容检索替换，不依赖 patches/ 目录
 # （整段沿用 Mt7981-Lede main，已在 main 上实测无问题）
 #=================================================
 
 echo "==== [4/8] 设备专属分区补丁检查: ${DEVICE:-未指定} ===="
+
+#-------------------------------------------------
+# 设备支持注入（移植自 Mt7981-Lede main 的 part1.sh）
+# 老树 19ee13283 没有这几台设备的定义/DTS，按 main 的机制注入：
+# 复制 patches/ 里的 DTS/DTSI、往 filogic.mk 追加镜像定义、
+# 按锚点修改 02_network 与 11_fix_wifi_mac（锚点计数断言保留，
+# 漂移会在这里直接报错）。路径 ${GITHUB_WORKSPACE}/patches
+# 在本线统一改为 ${PATCHES_DIR}；CMCC 块的适配见块内注释。
+#-------------------------------------------------
+
+#=================================================
+# CMCC RAX3000Me NAND：镜像定义改为 FIT + UBI .itb
+# 仅在选择该设备时修改拉取的 LEDE 源码，不影响其他机型
+# （Lede-lite 适配：老树无此定义与 DTS，改为追加定义 + 注入 DTS/overlay，见块内注释）
+# 参考 ImmortalWrt 的 cmcc_rax3000m_common 镜像布局
+#=================================================
+if [ "${DEVICE:-}" = "cmcc_rax3000me-nand" ]; then
+  echo "==== 应用 CMCC RAX3000Me NAND FIT + UBI 镜像补丁 ===="
+  IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+
+  if [ ! -f "${IMAGE_MK}" ]; then
+    echo "ERROR: 找不到 Filogic 镜像定义文件: ${IMAGE_MK}"
+    exit 1
+  fi
+
+  # Lede-lite 适配：老树没有 RAX3000Me 的 DTS 与 nousb overlay
+  #（新版 master 才有），从 patches/ 注入；DTS 内容与上游一致，
+  # 它 include 的 mt7981b-cmcc-rax3000m.dts 在老树里存在。
+  install -D -m 0644 "${PATCHES_DIR}/mt7981b-cmcc-rax3000me.dts" \
+    "${SRC_DIR}/target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts"
+  install -D -m 0644 "${PATCHES_DIR}/mt7981b-cmcc-rax3000me-nousb.dtso" \
+    "${SRC_DIR}/target/linux/mediatek/dts/mt7981b-cmcc-rax3000me-nousb.dtso"
+
+  python3 - "${IMAGE_MK}" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+content = path.read_text()
+
+replacement = """define Device/cmcc_rax3000me-nand
+  DEVICE_VENDOR := CMCC
+  DEVICE_MODEL := RAX3000Me (NAND version)
+  DEVICE_DTS := mt7981b-cmcc-rax3000me
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000me-nousb
+  DEVICE_DTC_FLAGS := --pad 4096
+  DEVICE_DTS_LOADADDR := 0x43f00000
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  KERNEL_LOADADDR := 0x44000000
+  KERNEL := kernel-bin | gzip
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\
+\tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 116736k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb := append-kernel | \\
+\tfit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \\
+\tpad-rootfs | append-metadata
+endef
+TARGET_DEVICES += cmcc_rax3000me-nand"""
+
+# Lede-lite 适配：钉住的老树（19ee13283）里根本没有 cmcc_rax3000me-nand
+# 的设备定义（新版 master 才有），main 的正则替换无从下手。
+# 改为：定义不存在时，把 main 的替换文本（即完整的 FIT + UBI 定义）
+# 原样追加到 filogic.mk 末尾；已存在则跳过，保证可重复执行。
+if "define Device/cmcc_rax3000me-nand" in content:
+    print("cmcc_rax3000me-nand 定义已存在，跳过追加")
+else:
+    if not content.endswith("\n"):
+        content += "\n"
+    content += "\n" + replacement + "\n"
+    path.write_text(content)
+    print("已追加 cmcc_rax3000me-nand 镜像定义（FIT + UBI sysupgrade.itb，移植自 main）")
+PY
+
+  echo ">>> 检查补丁后的设备定义"
+  grep -A28 -B1 'define Device/cmcc_rax3000me-nand' "${IMAGE_MK}"
+
+  grep -q '^  IMAGES := sysupgrade.itb$' "${IMAGE_MK}" || {
+    echo "ERROR: FIT + UBI .itb 补丁校验失败"
+    exit 1
+  }
+  grep -q '^  IMAGE/sysupgrade.itb := append-kernel' "${IMAGE_MK}" || {
+    echo "ERROR: sysupgrade.itb 生成规则缺失"
+    exit 1
+  }
+  echo ">>> CMCC RAX3000Me NAND FIT + UBI 补丁应用成功"
+fi
+
+#=================================================
+#=================================================
+# 注入设备树与镜像定义；只在选择该设备时添加
+#=================================================
+if [ "${DEVICE:-}" = "ruijie_rg-x30e" ]; then
+  echo "==== 准备 Ruijie RG-X30E 设备支持 ===="
+  RUIJIE_DTS_SRC="${PATCHES_DIR}/mt7981b-ruijie-rg-x30e.dts"
+  RUIJIE_DTSI_SRC="${PATCHES_DIR}/mt7981b-ruijie-rg-x30e.dtsi"
+  RUIJIE_BASE_DTSI_SRC="${PATCHES_DIR}/mt7981b-ruijie-rg-x30-base.dtsi"
+  RUIJIE_DTS_DST_DIR="${SRC_DIR}/target/linux/mediatek/dts"
+  RUIJIE_IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+
+  for ruijie_dts_file in "${RUIJIE_DTS_SRC}" "${RUIJIE_DTSI_SRC}" "${RUIJIE_BASE_DTSI_SRC}"; do
+    if [ ! -s "${ruijie_dts_file}" ]; then
+      echo "ERROR: 找不到 Ruijie RG-X30E DTS 源文件: ${ruijie_dts_file}"
+      exit 1
+    fi
+  done
+  if [ ! -f "${RUIJIE_IMAGE_MK}" ]; then
+    echo "ERROR: 找不到 Filogic 镜像定义文件: ${RUIJIE_IMAGE_MK}"
+    exit 1
+  fi
+
+  install -D -m 0644 "${RUIJIE_DTS_SRC}" "${RUIJIE_DTS_DST_DIR}/mt7981b-ruijie-rg-x30e.dts"
+  install -D -m 0644 "${RUIJIE_DTSI_SRC}" "${RUIJIE_DTS_DST_DIR}/mt7981b-ruijie-rg-x30e.dtsi"
+  install -D -m 0644 "${RUIJIE_BASE_DTSI_SRC}" "${RUIJIE_DTS_DST_DIR}/mt7981b-ruijie-rg-x30-base.dtsi"
+
+  if ! grep -q 'define Device/ruijie_rg-x30e' "${RUIJIE_IMAGE_MK}"; then
+    cat >> "${RUIJIE_IMAGE_MK}" <<'RUIJIE_DEVICE_EOF'
+
+define Device/ruijie_rg-x30e
+  DEVICE_VENDOR := Ruijie
+  DEVICE_MODEL := RG-X30E
+  DEVICE_DTS := mt7981b-ruijie-rg-x30e
+  DEVICE_DTS_DIR := ../dts
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 114688k
+  KERNEL_IN_UBI := 1
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += ruijie_rg-x30e
+RUIJIE_DEVICE_EOF
+  fi
+  RUIJIE_NETWORK="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
+  if [ ! -f "${RUIJIE_NETWORK}" ]; then
+    echo "ERROR: 找不到 02_network: ${RUIJIE_NETWORK}"
+    exit 1
+  fi
+  python3 - "$RUIJIE_NETWORK" <<'PY'
+import pathlib
+import sys
+
+network_path = pathlib.Path(sys.argv[1])
+network = network_path.read_text()
+old_network = """	ruijie,rg-x60-pro)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" eth1
+		;;"""
+new_network = old_network + """
+	ruijie,rg-x30e|\\
+	ruijie,rg-x30e-pro)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan
+		;;"""
+if network.count(old_network) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 网络配置，拒绝继续")
+network = network.replace(old_network, new_network, 1)
+
+old_mac = """	ruijie,rg-x60-pro)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+new_mac = old_mac + """
+	ruijie,rg-x30e|\\
+	ruijie,rg-x30e-pro)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+if network.count(old_mac) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 有线 MAC 配置，拒绝继续")
+network_path.write_text(network.replace(old_mac, new_mac, 1))
+print("已配置 X30E / X30E Pro 的 LAN/WAN 接口（lan1 lan2 lan3 + wan）与有线 MAC 地址")
+PY
+
+  RUIJIE_WIFI_MAC="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac"
+  if [ ! -f "${RUIJIE_WIFI_MAC}" ]; then
+    echo "ERROR: 找不到 11_fix_wifi_mac: ${RUIJIE_WIFI_MAC}"
+    exit 1
+  fi
+  python3 - "$RUIJIE_WIFI_MAC" <<'PY'
+import pathlib
+import sys
+
+wifi_mac_path = pathlib.Path(sys.argv[1])
+wifi_mac = wifi_mac_path.read_text()
+old_wifi = "\truijie,rg-x60-pro)"
+new_wifi = "\truijie,rg-x60-pro|" + chr(92) + "\n\truijie,rg-x30e|" + chr(92) + "\n\truijie,rg-x30e-pro)"
+if wifi_mac.count(old_wifi) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 无线 MAC 配置，拒绝继续")
+wifi_mac_path.write_text(wifi_mac.replace(old_wifi, new_wifi, 1))
+print("已配置 X30E / X30E Pro 的无线 MAC 地址")
+PY
+
+  echo ">>> Ruijie RG-X30E DTS 与镜像定义已准备"
+fi
+
+if [ "${DEVICE:-}" = "ruijie_rg-x30e-pro" ]; then
+  echo "==== 准备 Ruijie RG-X30E Pro 设备支持 ===="
+  RUIJIE_PRO_DTS_SRC="${PATCHES_DIR}/mt7981b-ruijie-rg-x30e-pro.dts"
+  RUIJIE_PRO_DTSI_SRC="${PATCHES_DIR}/mt7981b-ruijie-rg-x30e-pro.dtsi"
+  RUIJIE_PRO_BASE_DTSI_SRC="${PATCHES_DIR}/mt7981b-ruijie-rg-x30-base.dtsi"
+  RUIJIE_PRO_DTS_DST_DIR="${SRC_DIR}/target/linux/mediatek/dts"
+  RUIJIE_PRO_IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+
+  for ruijie_pro_dts_file in "${RUIJIE_PRO_DTS_SRC}" "${RUIJIE_PRO_DTSI_SRC}" "${RUIJIE_PRO_BASE_DTSI_SRC}"; do
+    if [ ! -s "${ruijie_pro_dts_file}" ]; then
+      echo "ERROR: 找不到 Ruijie RG-X30E Pro DTS 源文件: ${ruijie_pro_dts_file}"
+      exit 1
+    fi
+  done
+  if [ ! -f "${RUIJIE_PRO_IMAGE_MK}" ]; then
+    echo "ERROR: 找不到 Filogic 镜像定义文件: ${RUIJIE_PRO_IMAGE_MK}"
+    exit 1
+  fi
+
+  install -D -m 0644 "${RUIJIE_PRO_DTS_SRC}" "${RUIJIE_PRO_DTS_DST_DIR}/mt7981b-ruijie-rg-x30e-pro.dts"
+  install -D -m 0644 "${RUIJIE_PRO_DTSI_SRC}" "${RUIJIE_PRO_DTS_DST_DIR}/mt7981b-ruijie-rg-x30e-pro.dtsi"
+  install -D -m 0644 "${RUIJIE_PRO_BASE_DTSI_SRC}" "${RUIJIE_PRO_DTS_DST_DIR}/mt7981b-ruijie-rg-x30-base.dtsi"
+
+  if ! grep -q 'define Device/ruijie_rg-x30e-pro' "${RUIJIE_PRO_IMAGE_MK}"; then
+    cat >> "${RUIJIE_PRO_IMAGE_MK}" <<'RUIJIE_PRO_DEVICE_EOF'
+
+define Device/ruijie_rg-x30e-pro
+  DEVICE_VENDOR := Ruijie
+  DEVICE_MODEL := RG-X30E Pro
+  DEVICE_DTS := mt7981b-ruijie-rg-x30e-pro
+  DEVICE_DTS_DIR := ../dts
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 114688k
+  KERNEL_IN_UBI := 1
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += ruijie_rg-x30e-pro
+RUIJIE_PRO_DEVICE_EOF
+  fi
+  RUIJIE_PRO_NETWORK="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
+  if [ ! -f "${RUIJIE_PRO_NETWORK}" ]; then
+    echo "ERROR: 找不到 02_network: ${RUIJIE_PRO_NETWORK}"
+    exit 1
+  fi
+  python3 - "$RUIJIE_PRO_NETWORK" <<'PY'
+import pathlib
+import sys
+
+network_path = pathlib.Path(sys.argv[1])
+network = network_path.read_text()
+old_network = """	ruijie,rg-x60-pro)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" eth1
+		;;"""
+new_network = old_network + """
+	ruijie,rg-x30e|\\
+	ruijie,rg-x30e-pro)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" wan
+		;;"""
+if network.count(old_network) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 网络配置，拒绝继续")
+network = network.replace(old_network, new_network, 1)
+
+old_mac = """	ruijie,rg-x60-pro)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+new_mac = old_mac + """
+	ruijie,rg-x30e|\\
+	ruijie,rg-x30e-pro)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+if network.count(old_mac) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 有线 MAC 配置，拒绝继续")
+network_path.write_text(network.replace(old_mac, new_mac, 1))
+print("已配置 X30E / X30E Pro 的 LAN/WAN 接口（lan1 lan2 lan3 + wan）与有线 MAC 地址")
+PY
+
+  RUIJIE_PRO_WIFI_MAC="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac"
+  if [ ! -f "${RUIJIE_PRO_WIFI_MAC}" ]; then
+    echo "ERROR: 找不到 11_fix_wifi_mac: ${RUIJIE_PRO_WIFI_MAC}"
+    exit 1
+  fi
+  python3 - "$RUIJIE_PRO_WIFI_MAC" <<'PY'
+import pathlib
+import sys
+
+wifi_mac_path = pathlib.Path(sys.argv[1])
+wifi_mac = wifi_mac_path.read_text()
+old_wifi = "\truijie,rg-x60-pro)"
+new_wifi = "\truijie,rg-x60-pro|" + chr(92) + "\n\truijie,rg-x30e|" + chr(92) + "\n\truijie,rg-x30e-pro)"
+if wifi_mac.count(old_wifi) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 无线 MAC 配置，拒绝继续")
+wifi_mac_path.write_text(wifi_mac.replace(old_wifi, new_wifi, 1))
+print("已配置 X30E / X30E Pro 的无线 MAC 地址")
+PY
+
+  echo ">>> Ruijie RG-X30E Pro DTS 与镜像定义已准备"
+fi
+
+if [ "${DEVICE:-}" = "ruijie_rg-x60-107m" ]; then
+  echo "==== 准备 Ruijie RG-X60 New (107M) 设备支持 ===="
+  RUIJIE_X60_DTS_SRC="${PATCHES_DIR}/mt7986a-ruijie-rg-x60-107m.dts"
+  RUIJIE_X60_DTSI_SRC="${PATCHES_DIR}/mt7986a-ruijie-rg-x60.dtsi"
+  RUIJIE_X60_BASE_DTSI_SRC="${PATCHES_DIR}/mt7986a-ruijie-rg-x60-base.dtsi"
+  RUIJIE_X60_UBI_DTSI_SRC="${PATCHES_DIR}/mt7986a-ruijie-ubi-107m.dtsi"
+  RUIJIE_X60_DTS_DST_DIR="${SRC_DIR}/target/linux/mediatek/dts"
+  RUIJIE_X60_IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+  RUIJIE_X60_NETWORK="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
+  RUIJIE_X60_WIFI_MAC="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac"
+
+  for required in "${RUIJIE_X60_DTS_SRC}" "${RUIJIE_X60_DTSI_SRC}" "${RUIJIE_X60_BASE_DTSI_SRC}" "${RUIJIE_X60_UBI_DTSI_SRC}" "${RUIJIE_X60_IMAGE_MK}" "${RUIJIE_X60_NETWORK}" "${RUIJIE_X60_WIFI_MAC}"; do
+    if [ ! -s "${required}" ]; then
+      echo "ERROR: X60 New 设备支持所需文件不存在: ${required}"
+      exit 1
+    fi
+  done
+
+  install -D -m 0644 "${RUIJIE_X60_DTS_SRC}" "${RUIJIE_X60_DTS_DST_DIR}/mt7986a-ruijie-rg-x60-107m.dts"
+  install -D -m 0644 "${RUIJIE_X60_DTSI_SRC}" "${RUIJIE_X60_DTS_DST_DIR}/mt7986a-ruijie-rg-x60.dtsi"
+  install -D -m 0644 "${RUIJIE_X60_BASE_DTSI_SRC}" "${RUIJIE_X60_DTS_DST_DIR}/mt7986a-ruijie-rg-x60-base.dtsi"
+  install -D -m 0644 "${RUIJIE_X60_UBI_DTSI_SRC}" "${RUIJIE_X60_DTS_DST_DIR}/mt7986a-ruijie-ubi-107m.dtsi"
+
+  if ! grep -q 'define Device/ruijie_rg-x60-107m' "${RUIJIE_X60_IMAGE_MK}"; then
+    cat >> "${RUIJIE_X60_IMAGE_MK}" <<'RUIJIE_X60_DEVICE_EOF'
+
+define Device/ruijie_rg-x60-107m
+  DEVICE_VENDOR := Ruijie
+  DEVICE_MODEL := RG-X60 New (107M)
+  DEVICE_DTS := mt7986a-ruijie-rg-x60-107m
+  DEVICE_DTS_DIR := ../dts
+  SUPPORTED_DEVICES := ruijie,rg-x60 ruijie,rg-x60-107m
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 109568k
+  KERNEL_IN_UBI := 1
+  DEVICE_PACKAGES := kmod-mt7986-firmware mt7986-wo-firmware airoha-en8811h-firmware kmod-phy-airoha-en8811h
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += ruijie_rg-x60-107m
+RUIJIE_X60_DEVICE_EOF
+  fi
+
+  python3 - "$RUIJIE_X60_NETWORK" "$RUIJIE_X60_WIFI_MAC" <<'PY'
+import pathlib
+import sys
+
+network_path = pathlib.Path(sys.argv[1])
+wifi_mac_path = pathlib.Path(sys.argv[2])
+
+network = network_path.read_text()
+old_network = """	ruijie,rg-x60-pro)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" eth1
+		;;"""
+new_network = old_network + """
+	ruijie,rg-x60-107m)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" eth1
+		;;"""
+if network.count(old_network) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 网络配置，拒绝继续")
+network = network.replace(old_network, new_network, 1)
+
+old_mac = """	ruijie,rg-x60-pro)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+new_mac = """	ruijie,rg-x60-pro|ruijie,rg-x60-107m)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+if network.count(old_mac) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 有线 MAC 配置，拒绝继续")
+network_path.write_text(network.replace(old_mac, new_mac, 1))
+
+wifi_mac = wifi_mac_path.read_text()
+old_wifi = "\truijie,rg-x60-pro)"
+new_wifi = "\truijie,rg-x60-pro|" + chr(92) + "\n\truijie,rg-x60-107m)"
+if wifi_mac.count(old_wifi) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 无线 MAC 配置，拒绝继续")
+wifi_mac_path.write_text(wifi_mac.replace(old_wifi, new_wifi, 1))
+print("已配置 X60 New 的 LAN/WAN 接口与网卡 MAC 地址")
+PY
+
+  echo ">>> Ruijie RG-X60 New DTS、镜像和网络定义已准备"
+fi
+
+if [ "${DEVICE:-}" = "ruijie_ew-6000gx-pro" ]; then
+  echo "==== 准备 Ruijie EW-6000GX Pro (107M) 设备支持 ===="
+  RUIJIE_EW6000_DTS_SRC="${PATCHES_DIR}/mt7986a-ruijie-ew-6000gx-pro-107m.dts"
+  RUIJIE_EW6000_DTSI_SRC="${PATCHES_DIR}/mt7986a-ruijie-ew-6000gx-pro.dtsi"
+  RUIJIE_EW6000_BASE_DTSI_SRC="${PATCHES_DIR}/mt7986a-ruijie-rg-x60-base.dtsi"
+  RUIJIE_EW6000_UBI_DTSI_SRC="${PATCHES_DIR}/mt7986a-ruijie-ubi-107m.dtsi"
+  RUIJIE_EW6000_DTS_DST_DIR="${SRC_DIR}/target/linux/mediatek/dts"
+  RUIJIE_EW6000_IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+  RUIJIE_EW6000_NETWORK="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
+  RUIJIE_EW6000_WIFI_MAC="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac"
+
+  for required in "${RUIJIE_EW6000_DTS_SRC}" "${RUIJIE_EW6000_DTSI_SRC}" "${RUIJIE_EW6000_BASE_DTSI_SRC}" "${RUIJIE_EW6000_UBI_DTSI_SRC}" "${RUIJIE_EW6000_IMAGE_MK}" "${RUIJIE_EW6000_NETWORK}" "${RUIJIE_EW6000_WIFI_MAC}"; do
+    if [ ! -s "${required}" ]; then
+      echo "ERROR: EW-6000GX Pro 设备支持所需文件不存在: ${required}"
+      exit 1
+    fi
+  done
+
+  install -D -m 0644 "${RUIJIE_EW6000_DTS_SRC}" "${RUIJIE_EW6000_DTS_DST_DIR}/mt7986a-ruijie-ew-6000gx-pro-107m.dts"
+  install -D -m 0644 "${RUIJIE_EW6000_DTSI_SRC}" "${RUIJIE_EW6000_DTS_DST_DIR}/mt7986a-ruijie-ew-6000gx-pro.dtsi"
+  install -D -m 0644 "${RUIJIE_EW6000_BASE_DTSI_SRC}" "${RUIJIE_EW6000_DTS_DST_DIR}/mt7986a-ruijie-rg-x60-base.dtsi"
+  install -D -m 0644 "${RUIJIE_EW6000_UBI_DTSI_SRC}" "${RUIJIE_EW6000_DTS_DST_DIR}/mt7986a-ruijie-ubi-107m.dtsi"
+
+  if ! grep -q 'define Device/ruijie_ew-6000gx-pro' "${RUIJIE_EW6000_IMAGE_MK}"; then
+    cat >> "${RUIJIE_EW6000_IMAGE_MK}" <<'RUIJIE_EW6000_DEVICE_EOF'
+
+define Device/ruijie_ew-6000gx-pro
+  DEVICE_VENDOR := Ruijie
+  DEVICE_MODEL := EW-6000GX Pro
+  DEVICE_VARIANT := (107m)
+  DEVICE_ALT0_VENDOR := Ruijie
+  DEVICE_ALT0_MODEL := RG-X60 New
+  DEVICE_ALT0_VARIANT := (107m)
+  DEVICE_DTS := mt7986a-ruijie-ew-6000gx-pro-107m
+  DEVICE_DTS_DIR := ../dts
+  SUPPORTED_DEVICES := ruijie,ew-6000gx-pro-107m ruijie,rg-x60-new-107m
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 109568k
+  KERNEL_IN_UBI := 1
+  DEVICE_PACKAGES := kmod-mt7986-firmware mt7986-wo-firmware airoha-en8811h-firmware kmod-phy-airoha-en8811h
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += ruijie_ew-6000gx-pro
+RUIJIE_EW6000_DEVICE_EOF
+  fi
+
+  python3 - "$RUIJIE_EW6000_NETWORK" "$RUIJIE_EW6000_WIFI_MAC" <<'PY'
+import pathlib
+import sys
+
+network_path = pathlib.Path(sys.argv[1])
+wifi_mac_path = pathlib.Path(sys.argv[2])
+
+network = network_path.read_text()
+old_network = """	ruijie,rg-x60-pro)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" eth1
+		;;"""
+new_network = old_network + """
+	ruijie,ew-6000gx-pro*)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" eth1
+		;;"""
+if network.count(old_network) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 网络配置，拒绝继续")
+network = network.replace(old_network, new_network, 1)
+
+old_mac = """	ruijie,rg-x60-pro)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+new_mac = """	ruijie,rg-x60-pro|ruijie,ew-6000gx-pro*)
+		label_mac=$(mtd_get_mac_ascii product_info ethaddr)
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 1)
+		;;"""
+if network.count(old_mac) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 有线 MAC 配置，拒绝继续")
+network_path.write_text(network.replace(old_mac, new_mac, 1))
+
+wifi_mac = wifi_mac_path.read_text()
+old_wifi = "\truijie,rg-x60-pro)"
+new_wifi = "\truijie,rg-x60-pro|" + chr(92) + "\n\truijie,ew-6000gx-pro*)"
+if wifi_mac.count(old_wifi) != 1:
+    raise SystemExit("ERROR: 无法唯一定位 RG-X60 Pro 无线 MAC 配置，拒绝继续")
+wifi_mac_path.write_text(wifi_mac.replace(old_wifi, new_wifi, 1))
+print("已配置 EW-6000GX Pro 的 LAN/WAN 接口与网卡 MAC 地址")
+PY
+
+  echo ">>> Ruijie EW-6000GX Pro DTS、镜像和网络定义已准备"
+fi
+
+if [ "${DEVICE:-}" = "tenda_be12-pro" ]; then
+  echo "==== 准备 Tenda BE12 Pro 设备支持 ===="
+  TENDA_DTS_SRC="${PATCHES_DIR}/mt7987a-tenda-be12-pro.dts"
+  TENDA_DTS_DST="${SRC_DIR}/target/linux/mediatek/dts/mt7987a-tenda-be12-pro.dts"
+  TENDA_IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+
+  if [ ! -s "${TENDA_DTS_SRC}" ]; then
+    echo "ERROR: 找不到 Tenda BE12 Pro DTS: ${TENDA_DTS_SRC}"
+    exit 1
+  fi
+  if [ ! -f "${TENDA_IMAGE_MK}" ]; then
+    echo "ERROR: 找不到 Filogic 镜像定义文件: ${TENDA_IMAGE_MK}"
+    exit 1
+  fi
+  if ! grep -q 'define Build/tenda-mkdualimageheader' "${TENDA_IMAGE_MK}"; then
+    echo "ERROR: 当前源码缺少 tenda-mkdualimageheader 镜像处理函数"
+    exit 1
+  fi
+
+  install -D -m 0644 "${TENDA_DTS_SRC}" "${TENDA_DTS_DST}"
+
+  if ! grep -q 'define Device/tenda_be12-pro' "${TENDA_IMAGE_MK}"; then
+    cat >> "${TENDA_IMAGE_MK}" <<'TENDA_DEVICE_EOF'
+
+define Device/tenda_be12-pro
+  DEVICE_VENDOR := Tenda
+  DEVICE_MODEL := BE12 Pro
+  DEVICE_DTS := mt7987a-tenda-be12-pro
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := mt7987-2p5g-phy-firmware airoha-en8811h-firmware \\
+	kmod-phy-airoha-en8811h kmod-phy-mediatek-2p5g kmod-mt7992-firmware
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_LOADADDR := 0x40000000
+  IMAGE/sysupgrade.bin := append-kernel | tenda-mkdualimageheader | sysupgrade-tar kernel=$$@ | append-metadata
+endef
+TARGET_DEVICES += tenda_be12-pro
+TENDA_DEVICE_EOF
+  fi
+  echo ">>> Tenda BE12 Pro DTS 与镜像定义已准备"
+fi
 
 case "${DEVICE:-}" in
 
@@ -460,6 +1002,24 @@ echo ">>> AirConnect 已注入 package/（airconnect + luci-app-airconnect）"
 # ---------- 安装 Feeds ----------
 ./scripts/feeds install -a
 
+# ---------- PassWall 去重：用官方 passwall feed 替换 luci feed 自带版 ----------
+# luci feed（openwrt-24.10）自带一份 luci-app-passwall，install -a 按
+# feeds.conf 顺序先装了 luci 的版本，官方 passwall feed 的被跳过——
+# lede-lite 试点 run #7 就死在 [8/8] 的来源校验上（6m50s）。
+# 处理与下面的 OpenClash 完全一致：撤掉 luci 的安装链接，强制从
+# passwall feed 重装，并校验来源。
+echo "==== PassWall 去重（保留官方 passwall feed 源）===="
+if [ -e "${SRC_DIR}/package/feeds/luci/luci-app-passwall" ]; then
+  rm -rf "${SRC_DIR}/package/feeds/luci/luci-app-passwall"
+  ./scripts/feeds install -f -p passwall luci-app-passwall
+fi
+if [ ! -e "${SRC_DIR}/package/feeds/passwall/luci-app-passwall" ]; then
+  echo "ERROR: luci-app-passwall 没有从 passwall feed 安装成功"
+  exit 1
+fi
+grep -E '^PKG_VERSION' "${SRC_DIR}/package/feeds/passwall/luci-app-passwall/Makefile" | head -1
+echo ">>> PassWall 已确认来自官方 passwall feed"
+
 # ---------- OpenClash 去重：用 vernesong 官方源替换 luci feed 自带旧版 ----------
 # luci feed（openwrt-24.10）自带 luci-app-openclash 0.46.137，
 # vernesong 官方 feed 是最新版（核对时 0.48.002）。两个同名包不能并存：
@@ -476,6 +1036,36 @@ if [ ! -e "${SRC_DIR}/package/feeds/openclash/luci-app-openclash" ]; then
 fi
 grep -E '^PKG_VERSION' "${SRC_DIR}/package/feeds/openclash/luci-app-openclash/Makefile" | head -1
 echo ">>> OpenClash 已确认来自 vernesong 官方 feed"
+
+# ---------- 同名包碰撞兜底扫描 ----------
+# 原理与 PassWall/OpenClash 去重相同：feeds.conf 里 LEDE 自带 feeds
+#（packages/luci/routing/telephony）排在自定义 feeds 前面，
+# install -a 时同名包先到先得，自定义 feed 的版本会被静默跳过。
+# 本线明确要从自定义 feed 取的包（尤其 passwall_packages 的
+# sing-box / xray-core，版本直接决定 Go 工具链要求），若发现已被
+# LEDE 的 feed 占位，一律强制改从自定义 feed 安装；装不上就报错，
+# 不带病继续。只处理「确实已被别的 feed 装上」的包，其余不动。
+echo "==== 同名包碰撞扫描（自定义 feed 优先）===="
+for cf_feed in passwall passwall_packages openclash; do
+  [ -d "${SRC_DIR}/feeds/${cf_feed}" ] || continue
+  for cf_dir in "${SRC_DIR}/feeds/${cf_feed}"/*/; do
+    [ -f "${cf_dir}Makefile" ] || continue
+    cf_pkg="$(basename "${cf_dir}")"
+    [ -e "${SRC_DIR}/package/feeds/${cf_feed}/${cf_pkg}" ] && continue
+    for cf_other in packages luci routing telephony; do
+      if [ -e "${SRC_DIR}/package/feeds/${cf_other}/${cf_pkg}" ]; then
+        echo ">>> 碰撞: ${cf_pkg} 已被 ${cf_other} feed 占位，强制改从 ${cf_feed} feed 安装"
+        rm -rf "${SRC_DIR}/package/feeds/${cf_other}/${cf_pkg}"
+        ./scripts/feeds install -f -p "${cf_feed}" "${cf_pkg}"
+        if [ ! -e "${SRC_DIR}/package/feeds/${cf_feed}/${cf_pkg}" ]; then
+          echo "ERROR: ${cf_pkg} 从 ${cf_feed} feed 强制安装失败"
+          exit 1
+        fi
+      fi
+    done
+  done
+done
+echo ">>> 同名包碰撞扫描完成"
 
 #=================================================
 # [7/8] 编译 Mihomo Meta ARM64（H3C NX30 Pro 跳过，与 main 一致）
@@ -554,6 +1144,18 @@ if [ ! -e "${SRC_DIR}/package/feeds/passwall/luci-app-passwall" ]; then
 fi
 grep -E '^PKG_VERSION' "${SRC_DIR}/package/feeds/passwall/luci-app-passwall/Makefile" | head -1
 echo ">>> luci-app-passwall 已就位（passwall feed 最新版）"
+
+# sing-box / xray-core：版本直接决定 Go 工具链要求（xray-core 需要
+# Go 1.27+），必须来自 passwall_packages feed，不能被 packages feed
+# 的同名包顶替（碰撞扫描已处理，这里再验一次来源）。
+for pw_pkg in sing-box xray-core; do
+  if [ ! -e "${SRC_DIR}/package/feeds/passwall_packages/${pw_pkg}" ]; then
+    echo "错误：${pw_pkg} 不是从 passwall_packages feed 安装的（同名包碰撞未处理干净）"
+    exit 1
+  fi
+  grep -E '^PKG_VERSION' "${SRC_DIR}/package/feeds/passwall_packages/${pw_pkg}/Makefile" | head -1
+done
+echo ">>> sing-box / xray-core 已确认来自 passwall_packages feed"
 
 # AirConnect 注入结果
 for ac_pkg in airconnect luci-app-airconnect; do

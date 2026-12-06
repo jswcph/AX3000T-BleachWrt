@@ -173,6 +173,29 @@ if [ -n "${WRONGLY_ON}" ]; then
 fi
 echo ">>> 设备配置关掉的软件包确认均未选上"
 
+# ---- 4a2. 目标符号存活校验 ----
+# 设备配置里的 CONFIG_TARGET_*（板/子目标/设备）若被 defconfig 丢弃，
+# 说明老树里根本没有这台设备（part1 注入没生效、或上游压根不存在，
+# 如 Airoha 三台），4a 的软件包校验发现不了这类问题——符号不在
+# CONFIG_PACKAGE_* 里。这里逐个核对：设备配置写了 =y 的每个
+# CONFIG_TARGET_* 符号，最终 .config 里必须仍是 =y，缺一个就报错。
+TARGET_SYMS="$(mktemp)"
+trap 'rm -f "${EFFECTIVE}" "${TARGET_SYMS}"' EXIT
+grep -oE '^CONFIG_TARGET_[A-Za-z0-9_-]+=y' "${DEVICE_CONFIG}" | sed 's/=y$//' | sort -u > "${TARGET_SYMS}"
+TARGET_MISSING=""
+while read -r sym; do
+  [ -n "${sym}" ] || continue
+  if ! grep -qx "${sym}=y" "${FINAL_CONFIG}"; then
+    TARGET_MISSING="${TARGET_MISSING} ${sym}"
+  fi
+done < "${TARGET_SYMS}"
+if [ -n "${TARGET_MISSING}" ]; then
+  echo "ERROR: 以下目标符号在 defconfig 后丢失（老树缺少该设备支持，检查 part1 的设备注入是否生效）："
+  for s in ${TARGET_MISSING}; do echo "  - ${s}"; done
+  exit 1
+fi
+echo ">>> 目标板/子目标/设备符号全部存活"
+
 # ---- 4b. 固定校验 ----
 # 内核版本：轻量底子必须是 6.12
 if ! grep -qx 'CONFIG_LINUX_6_12=y' "${FINAL_CONFIG}"; then
