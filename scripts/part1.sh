@@ -26,8 +26,10 @@ SMALL_PACKAGE_REPO="${SMALL_PACKAGE_REPO:-https://github.com/kenzok8/small-packa
 HOST_GO_VERSION="${HOST_GO_VERSION:-1.27.4}"
 SRC_DIR="${SRC_DIR:-$(pwd)/openwrt}"
 # 设备支持文件（DTS/DTSI）目录：仓库根目录下的 patches/
-#（工作流里 GITHUB_WORKSPACE 指向仓库根目录；本地运行可用 PATCHES_DIR 覆盖）
-PATCHES_DIR="${PATCHES_DIR:-${GITHUB_WORKSPACE:-$(pwd)}/patches}"
+# 按脚本自身位置推导（工作流里仓库被复制到 /workdir、GITHUB_WORKSPACE 指向
+# runner 默认根目录，不能用它定位；本地运行可用 PATCHES_DIR 覆盖）
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PATCHES_DIR="${PATCHES_DIR:-${SCRIPT_DIR}/../patches}"
 
 echo "==============================================="
 echo "      Lede-lite Build Environment"
