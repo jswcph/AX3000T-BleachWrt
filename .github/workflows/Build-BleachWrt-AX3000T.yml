@@ -4,33 +4,80 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: 'Device config name under config/devices (without .config). Available: abt_asr3000, cmcc_rax3000m-emmc, cmcc_rax3000m-nand, cmcc_rax3000me-nand, cmcc_xr30-emmc, cmcc_xr30-nand, cudy_tr3000-mod, fiberhome_hg5382a, h3c_magic-nx30-pro, jcg_q30-pro, netcore_n60, netcore_n60-pro, nokia_ea0326gmp, nokia_xg-040g-md-ubi, nokia_xg-040g-mf-ubi, qihoo_360t7, ruijie_ew-6000gx-pro, ruijie_rg-x30e, ruijie_rg-x30e-pro, ruijie_rg-x60-107m, ruijie_rg-x60-pro, tenda_be12-pro, xiaomi_mi-router-ax3000t, xiaomi_mi-router-wr30u, xiaomi_redmi-router-ax6000'
+        description: '选择要编译的设备（all = 全部可编译的 MTK 机型）'
         required: true
-        default: 'h3c_magic-nx30-pro'
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - abt_asr3000
+          - cmcc_rax3000m-emmc
+          - cmcc_rax3000m-nand
+          - cmcc_rax3000me-nand
+          - cmcc_xr30-emmc
+          - cmcc_xr30-nand
+          - cudy_tr3000-mod
+          - fiberhome_hg5382a
+          - h3c_magic-nx30-pro
+          - jcg_q30-pro
+          - netcore_n60
+          - netcore_n60-pro
+          - nokia_ea0326gmp
+          - nokia_xg-040g-md-ubi
+          - nokia_xg-040g-mf-ubi
+          - qihoo_360t7
+          - ruijie_ew-6000gx-pro
+          - ruijie_rg-x30e
+          - ruijie_rg-x30e-pro
+          - ruijie_rg-x60-107m
+          - ruijie_rg-x60-pro
+          - tenda_be12-pro
+          - xiaomi_mi-router-ax3000t
+          - xiaomi_mi-router-wr30u
+          - xiaomi_redmi-router-ax6000
       lede_commit:
         description: 'LEDE source commit to build (light base, do not change casually)'
         required: true
         default: '19ee132838ed55d1fbf32fdc59437b2df7def708'
 
 concurrency:
-  group: build-lede-lite-${{ inputs.device }}
+  group: build-lede-lite-${{ inputs.device }}-${{ github.run_id }}
   cancel-in-progress: false
 
 permissions:
   contents: write
 
 env:
-  DEVICE: ${{ inputs.device }}
   LEDE_COMMIT: ${{ inputs.lede_commit }}
   REPO_URL: https://github.com/coolsnowwolf/lede
   REPO_BRANCH: master
   TZ: Asia/Shanghai
 
 jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        run: |
+          INPUT_DEVICE="${{ github.event.inputs.device }}"
+          if [ -z "$INPUT_DEVICE" ] || [ "$INPUT_DEVICE" = "all" ]; then
+            echo 'matrix={"device":["abt_asr3000","cmcc_rax3000m-emmc","cmcc_rax3000m-nand","cmcc_rax3000me-nand","cmcc_xr30-emmc","cmcc_xr30-nand","cudy_tr3000-mod","h3c_magic-nx30-pro","jcg_q30-pro","netcore_n60","netcore_n60-pro","nokia_ea0326gmp","qihoo_360t7","ruijie_ew-6000gx-pro","ruijie_rg-x30e","ruijie_rg-x30e-pro","ruijie_rg-x60-107m","ruijie_rg-x60-pro","xiaomi_mi-router-ax3000t","xiaomi_mi-router-wr30u","xiaomi_redmi-router-ax6000"]}' >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"device\":[\"$INPUT_DEVICE\"]}" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
-    name: Build ${{ inputs.device }}
+    name: Build ${{ matrix.device }}
+    needs: prepare
     runs-on: ubuntu-22.04
     timeout-minutes: 600
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      DEVICE: ${{ matrix.device }}
 
     steps:
       - name: Checkout build scripts
@@ -108,10 +155,7 @@ jobs:
         run: |
           set -eux
           echo -e "$(nproc) thread compile"
-          if ! make -j"$(nproc)" V=s; then
-            echo "Parallel build failed, retrying single-threaded for a readable log"
-            make -j1 V=s
-          fi
+          make -j"$(nproc)" V=s
 
       - name: Show ccache stats
         if: always()
@@ -138,18 +182,17 @@ jobs:
           RUN_SUFFIX="${DATE}-${GITHUB_RUN_NUMBER}"
           OUT="/workdir/artifacts"
           mkdir -p "$OUT"
-          find bin/targets -type f -name '*sysupgrade*.bin' -exec ls -lh {} \;
-          SYSUPGRADE="$(find bin/targets -type f -name '*sysupgrade*.bin' | head -n1)"
-          test -n "$SYSUPGRADE"
-          FW_NAME="Lede-lite-${DEVICE}-mediatek-filogic-${DEVICE}-squashfs-sysupgrade-${RUN_SUFFIX}.bin"
-          cp -a "$SYSUPGRADE" "$OUT/$FW_NAME"
+          find bin/targets -type f \( -name '*sysupgrade*.bin' -o -name '*sysupgrade*.itb' \) -exec ls -lh {} \;
+          FOUND=0
+          while IFS= read -r f; do
+            FOUND=1
+            cp -a "$f" "$OUT/Lede-lite-${DEVICE}-$(basename "$f")"
+          done < <(find bin/targets -type f \( -name '*sysupgrade*.bin' -o -name '*sysupgrade*.itb' \))
+          test "$FOUND" = "1"
           cp -a .config "$OUT/Lede-lite-${DEVICE}-${RUN_SUFFIX}.config.seed"
           ls -lh "$OUT"
           echo "date=$DATE" >> "$GITHUB_OUTPUT"
           echo "tag=firmware-${DATE}-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "firmware_name=$FW_NAME" >> "$GITHUB_OUTPUT"
-          echo "seed_name=Lede-lite-${DEVICE}-${RUN_SUFFIX}.config.seed" >> "$GITHUB_OUTPUT"
-
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
@@ -166,7 +209,7 @@ jobs:
           body: |
             设备：${{ env.DEVICE }}
             版本：Lede-lite（LEDE 19ee13283 / 内核 6.12.93 / LuCI openwrt-24.10）
-            产物：${{ steps.meta.outputs.firmware_name }}、${{ steps.meta.outputs.seed_name }}
+            产物见附件（固件 + .config 种子）
           files: /workdir/artifacts/*
           fail_on_unmatched_files: true
         env:
