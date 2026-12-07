@@ -246,17 +246,16 @@ fi
 echo ">>> dnsmasq-full 已确认"
 
 # ---- 4c. 黑名单：这些包不许出现在固件里 ----
+# 2026-12-08 用户点名启用 luci-app-wol 与独立 SmartDNS，已移出黑名单；
+# PassWall 的 INCLUDE_SmartDNS 组件仍在 4b 单独校验关闭，与独立包无关。
 UNWANTED="
 CONFIG_PACKAGE_luci-app-ssr-plus
 CONFIG_PACKAGE_luci-app-vlmcsd
 CONFIG_PACKAGE_luci-app-filetransfer
 CONFIG_PACKAGE_luci-app-nlbwmon
 CONFIG_PACKAGE_vsftpd
-CONFIG_PACKAGE_luci-app-wol
 CONFIG_PACKAGE_luci-app-accesscontrol
 CONFIG_PACKAGE_luci-theme-design
-CONFIG_PACKAGE_smartdns
-CONFIG_PACKAGE_luci-app-smartdns
 "
 FOUND_UNWANTED=""
 for sym in ${UNWANTED}; do
