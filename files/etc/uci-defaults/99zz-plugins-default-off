@@ -10,7 +10,6 @@
 #                   UCI: passwall 全局 enabled
 #   openclash       /etc/init.d/openclash；
 #                   UCI: openclash enable（其默认配置本就是 '0'，这里再保险一次）
-#   frpc            /etc/init.d/frpc（luci-app-frpc 的客户端服务）
 #   airconnect      /etc/init.d/airconnect（默认会随开机投放 AirPlay 接收）
 #   sing-box        /etc/init.d/sing-box（独立服务入口；作为 PassWall
 #                   组件时由 PassWall 自己管理，不受这里影响）
@@ -18,6 +17,9 @@
 #   uugamebooster   /etc/init.d/uugamebooster（个别机型才有）
 #
 # 不在此列（有意保留）：
+#   frpc —— 内网穿透客户端，用户 2026-12-08 明确要求默认运行：
+#           关掉自启后 LuCI 里填好配置也不会连接（AX3000T 实测踩过），
+#           影响开箱使用；这里不但不关，还显式 enable 一次保底。
 #   ttyd —— 系统管理工具（网页终端），沿用 main/博主线惯例保持可用；
 #           个别机型（如 NX30 Pro）的设备配置已直接不编入 ttyd。
 #   zram-swap —— 系统内存功能，不是插件，保持开启。
@@ -32,22 +34,22 @@ if [ -f /etc/config/openclash ]; then
     uci -q set openclash.@openclash[0].enable='0'
     uci -q commit openclash
 fi
-if [ -f /etc/config/frpc ]; then
-    # frpc 的 LuCI 开关字段在不同版本上不一致，这里只关自启，
-    # 服务的启停由 init.d 自启状态决定（见下）。
-    :
-fi
 if [ -f /etc/config/airconnect ]; then
     uci -q set airconnect.@airconnect[0].enable='0' 2>/dev/null || true
     uci -q commit airconnect 2>/dev/null || true
 fi
 
 # --- 取消开机自启 ---
-for svc in passwall passwall_server openclash frpc airconnect sing-box xray uugamebooster; do
+for svc in passwall passwall_server openclash airconnect sing-box xray uugamebooster; do
     if [ -x "/etc/init.d/$svc" ]; then
         "/etc/init.d/$svc" disable >/dev/null 2>&1 || true
         "/etc/init.d/$svc" stop >/dev/null 2>&1 || true
     fi
 done
+
+# --- frpc 保底启用（默认运行，用户 2026-12-08 要求）---
+if [ -x /etc/init.d/frpc ]; then
+    /etc/init.d/frpc enable >/dev/null 2>&1 || true
+fi
 
 exit 0
