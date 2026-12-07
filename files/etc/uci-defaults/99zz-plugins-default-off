@@ -14,13 +14,15 @@
 #   sing-box        /etc/init.d/sing-box（独立服务入口；作为 PassWall
 #                   组件时由 PassWall 自己管理，不受这里影响）
 #   xray            /etc/init.d/xray（同上，独立入口才有此脚本）
+#   uugamebooster   /etc/init.d/uugamebooster；UCI 出厂 enabled='0'，
+#                   这里再 disable 保底：不开机自启、不吃内存，
+#                   用户在 LuCI 里打开开关即生效（ucitrack 会重启服务）
+#   smartdns        /etc/init.d/smartdns；同上，出厂 enabled='0'
+#   autoreboot      /etc/init.d/autoreboot；出厂 enabled='0'，不开机
+#                   写入计划任务；下方只预置时刻（每周一 03:00），
+#                   用户在 LuCI 里打开开关才生效
 #
 # 不在此列（有意保留）：
-#   uugamebooster —— UU 加速器，2026-12-08 用户点名加入并要求默认可用：
-#           其 UCI 出厂 enabled='0'、不打开就是个摆设，故在下方显式置 1 并 enable。
-#   smartdns —— 同上，2026-12-08 加入；出厂 enabled='0'，下方显式打开。
-#   autoreboot —— 定时重启，2026-12-08 加入；出厂 enabled='0'，
-#           下方打开并沿用其默认时刻（每周日 02:00）。
 #   frpc —— 内网穿透客户端，用户 2026-12-08 明确要求默认运行：
 #           关掉自启后 LuCI 里填好配置也不会连接（AX3000T 实测踩过），
 #           影响开箱使用；这里不但不关，还显式 enable 一次保底。
@@ -44,7 +46,7 @@ if [ -f /etc/config/airconnect ]; then
 fi
 
 # --- 取消开机自启 ---
-for svc in passwall passwall_server openclash airconnect sing-box xray; do
+for svc in passwall passwall_server openclash airconnect sing-box xray uugamebooster smartdns autoreboot; do
     if [ -x "/etc/init.d/$svc" ]; then
         "/etc/init.d/$svc" disable >/dev/null 2>&1 || true
         "/etc/init.d/$svc" stop >/dev/null 2>&1 || true
@@ -56,27 +58,18 @@ if [ -x /etc/init.d/frpc ]; then
     /etc/init.d/frpc enable >/dev/null 2>&1 || true
 fi
 
-# --- 新手实用插件默认打开（2026-12-08，用户要求装上即能用）---
-# UU 加速器：UCI 总开关置 1（出厂 0，不开服务起来也直接退出）
-if [ -f /etc/config/uugamebooster ]; then
-    uci -q set uugamebooster.config.enabled='1'
-    uci -q commit uugamebooster
-    [ -x /etc/init.d/uugamebooster ] && /etc/init.d/uugamebooster enable >/dev/null 2>&1 || true
-fi
-# SmartDNS：UCI 总开关置 1（出厂 0）；其 init 脚本在启用时自行接管
-# dnsmasq 上游。注意：日后若启用 PassWall/OpenClash，它们的 DNS 模式
-# 会改写 dnsmasq 配置，届时以它们的设置为准。
-if [ -f /etc/config/smartdns ]; then
-    uci -q set smartdns.@smartdns[0].enabled='1'
-    uci -q commit smartdns
-    [ -x /etc/init.d/smartdns ] && /etc/init.d/smartdns enable >/dev/null 2>&1 || true
-fi
-# 定时重启：打开开关，时刻沿用出厂默认（每周日 02:00）
+# --- 定时重启：只预置时刻，不打开（2026-12-08 用户定）---
+# week 字段原样写进 crontab 的星期栏：1 = 周一（0/7 = 周日）。
+# enabled 保持出厂 '0'：不开机自启，用户在 LuCI 里打开开关后，
+# 按这里预置的每周一 03:00 执行。
 if [ -f /etc/config/autoreboot ]; then
-    uci -q set autoreboot.@schedule[0].enabled='1'
+    uci -q set autoreboot.@schedule[0].week='1'
+    uci -q set autoreboot.@schedule[0].hour='3'
+    uci -q set autoreboot.@schedule[0].minute='0'
     uci -q commit autoreboot
-    [ -x /etc/init.d/autoreboot ] && /etc/init.d/autoreboot enable >/dev/null 2>&1 || true
 fi
+# UU 加速器 / SmartDNS：出厂 UCI enabled='0'，且已在上方 disable，
+# 开机不自启、不占内存；LuCI 里打开开关保存即生效，无需额外处理。
 # 文件管理 / 网络唤醒：纯 LuCI 按需功能，无服务、无总开关，无需处理。
 
 exit 0
