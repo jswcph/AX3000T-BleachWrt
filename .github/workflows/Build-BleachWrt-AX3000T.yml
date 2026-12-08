@@ -214,10 +214,10 @@ jobs:
             - 内核：6.12.93
             - LuCI：openwrt-24.10
 
-            ## 固件特点
-            - 轻量省内存，插件默认不自启动，需要时在 LuCI 中开启
-            - PassWall 仅 sing-box 内核，不含 Xray
-            - frpc 预置服务器 frp1.525088.xyz:8055，token 留空，填入保存后自动运行；代理名按设备 MAC 生成，远程端口自动分配
+            ## 默认设置
+            - LAN 地址：192.168.6.1
+            - WiFi 名称：OpenWrt_2.4G / OpenWrt_5G
+            - WiFi 密码：password
 
             ## 包含插件
             - PassWall
