@@ -63,19 +63,6 @@ cat "${DEVICE_CONFIG}" >> "${SRC_DIR}/.config"
 
 echo ">>> .config 已生成"
 
-#=================================================
-# 修订号：换掉 LEDE 默认的 R 年.月.日（例如 R26.05.20）
-# base.config 里 CONFIG_VERSION_CODE 留空时，LEDE 的 version.mk
-# 会回退到自带修订号，系统里固件版本就会显示成 LEDE 的 R 码。
-# 这里在 defconfig 之前把它写成 Frp-GDQ-<构建日期>。
-#=================================================
-BUILD_DATE="$(date +%Y%m%d)"
-if grep -q '^CONFIG_VERSION_CODE=' "${SRC_DIR}/.config"; then
-  sed -i "s/^CONFIG_VERSION_CODE=.*/CONFIG_VERSION_CODE=\"Frp-GDQ-${BUILD_DATE}\"/" "${SRC_DIR}/.config"
-else
-  echo "CONFIG_VERSION_CODE=\"Frp-GDQ-${BUILD_DATE}\"" >> "${SRC_DIR}/.config"
-fi
-echo ">>> 固件修订号已设为 Frp-GDQ-${BUILD_DATE}"
 
 #=================================================
 # [2/5] 复制自定义 files（主题/背景/Argon 默认/LAN/WiFi/插件默认关）
@@ -109,6 +96,28 @@ else
   rm -rf "${SRC_DIR}/files/etc/openclash"
   echo ">>> H3C 机型：已移除 files/etc/openclash"
 fi
+
+#=================================================
+# 版本显示改写脚本（首启执行一次）
+# LuCI 页脚显示的是 /etc/openwrt_release 里的
+# DISTRIB_ID + DISTRIB_REVISION（现为 "LEDE R26.05.20"）。
+# REVISION 由源码 getver 在构建时生成，.config 改不到它，
+# 所以按博主 bleachwrt 的做法生成首启脚本：开机时把
+# ID / REVISION / DESCRIPTION 改写成 Frp-GDQ-<构建日期 YYMMDD>。
+#=================================================
+BUILD_YYMMDD="$(date +%y%m%d)"
+mkdir -p "${SRC_DIR}/files/etc/uci-defaults"
+{
+  echo '#!/bin/sh'
+  echo '# Frp-GDQ 版本显示改写：首启执行一次'
+  echo "sed -i \"s/^DISTRIB_ID=.*/DISTRIB_ID='Frp-GDQ-${BUILD_YYMMDD}'/\" /etc/openwrt_release"
+  echo "sed -i \"s/^DISTRIB_REVISION=.*/DISTRIB_REVISION=''/\" /etc/openwrt_release"
+  echo "sed -i \"s/^DISTRIB_DESCRIPTION=.*/DISTRIB_DESCRIPTION='Frp-GDQ-${BUILD_YYMMDD}'/\" /etc/openwrt_release"
+  echo 'exit 0'
+} > "${SRC_DIR}/files/etc/uci-defaults/99z-frp-gdq-version"
+chmod +x "${SRC_DIR}/files/etc/uci-defaults/99z-frp-gdq-version"
+echo ">>> 版本显示改写脚本已生成（Frp-GDQ-${BUILD_YYMMDD}）"
+
 
 #=================================================
 # [3/5] 生成最终 .config
@@ -225,12 +234,6 @@ if ! grep -qx 'CONFIG_VERSION_DIST="Frp-GDQ"' "${FINAL_CONFIG}"; then
 fi
 echo ">>> 固件版本名 Frp-GDQ 已确认"
 
-# 修订号：必须是 Frp-GDQ-<8 位日期>，不能回退成 LEDE 的 R 码
-if ! grep -qE '^CONFIG_VERSION_CODE="Frp-GDQ-[0-9]{8}"$' "${FINAL_CONFIG}"; then
-  echo "ERROR: 固件修订号不是 Frp-GDQ-<日期>（CONFIG_VERSION_CODE 未生效）"
-  exit 1
-fi
-echo ">>> 固件修订号 Frp-GDQ-<日期> 已确认"
 
 # ZRAM：zram-swap 的内核模块必须在（256MB 机型的内存兜底）
 if ! grep -qx 'CONFIG_PACKAGE_kmod-zram=y' "${FINAL_CONFIG}"; then
