@@ -205,11 +205,11 @@ fi
 echo ">>> 内核 6.12 已确认"
 
 # 品牌名：base.config 的 CONFIG_VERSION_DIST 必须真的生效
-if ! grep -qx 'CONFIG_VERSION_DIST="Lede-lite"' "${FINAL_CONFIG}"; then
-  echo "ERROR: 固件版本名不是 Lede-lite（CONFIG_VERSION_DIST 未生效）"
+if ! grep -qx 'CONFIG_VERSION_DIST="Frp-GDQ"' "${FINAL_CONFIG}"; then
+  echo "ERROR: 固件版本名不是 Frp-GDQ（CONFIG_VERSION_DIST 未生效）"
   exit 1
 fi
-echo ">>> 固件版本名 Lede-lite 已确认"
+echo ">>> 固件版本名 Frp-GDQ 已确认"
 
 # ZRAM：zram-swap 的内核模块必须在（256MB 机型的内存兜底）
 if ! grep -qx 'CONFIG_PACKAGE_kmod-zram=y' "${FINAL_CONFIG}"; then
