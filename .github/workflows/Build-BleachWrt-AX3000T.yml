@@ -209,7 +209,12 @@ jobs:
           name: Frp-GDQ ${{ env.DEVICE }} ${{ steps.meta.outputs.tag }}
           body: |
             设备：${{ env.DEVICE }}
-            版本：Frp-GDQ（LEDE 19ee13283 / 内核 6.12.93 / LuCI openwrt-24.10）
+            版本：Frp-GDQ（LEDE / 内核 6.12.93 / LuCI openwrt-24.10 / 24.10.5）
+
+            特点：轻量省内存，插件默认不自启动，需要时在 LuCI 里开启；PassWall 仅 sing-box 内核（无 Xray）；frpc 预置服务器 frp1.525088.xyz、token 留空，填入保存后自动运行，代理名按设备 MAC 生成、远程端口自动分配。
+
+            包含插件：PassWall、OpenClash、frpc、UU 加速器、SmartDNS、adblock-fast 广告屏蔽、文件管理、网络唤醒、定时重启、AirConnect、TTYD 终端、Argon 主题。
+
             产物见附件（固件 + .config 种子）
           files: /workdir/artifacts/*
           fail_on_unmatched_files: true
