@@ -139,6 +139,15 @@ jobs:
           restore-keys: |
             cache-lede-lite-${{ env.DEVICE }}-
 
+      - name: Clean stale Go module cache
+        shell: bash
+        run: |
+          # geoview 等 Go 包的模块缓存 dl/go-mod-cache 一旦在缓存里损坏
+          # （如 protobuf 模块缺文件），恢复回来会反复编译失败；
+          # 每次构建删掉它，让 Go 从 dl 里的模块包重新解压，
+          # 不影响其他下载缓存。
+          rm -rf /workdir/openwrt/dl/go-mod-cache
+
       - name: Download packages
         shell: bash
         working-directory: /workdir/openwrt
