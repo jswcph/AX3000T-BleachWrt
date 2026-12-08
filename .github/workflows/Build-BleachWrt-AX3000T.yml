@@ -179,7 +179,7 @@ jobs:
         run: |
           set -eux
           DATE="$(date +'%Y%m%d')"
-          STAMP="$(date +'%Y%m%d-%H%M')"
+          STAMP="$(date +'%y%m%d')"
           RUN_SUFFIX="${DATE}-${GITHUB_RUN_NUMBER}"
           OUT="/workdir/artifacts"
           mkdir -p "$OUT"
