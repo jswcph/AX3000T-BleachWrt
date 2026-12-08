@@ -1,0 +1,64 @@
+/* Frp-GDQ 小气泡特效：LuCI 状态页蓝色进度条内小气泡上浮
+   纯 CSS，浏览器本地渲染，路由器零负担。
+   由 resources/preload/frp_bubbles.js 加载到每个 LuCI 页面。 */
+
+.cbi-progressbar > div {
+	position: relative;
+	overflow: hidden;
+}
+
+.cbi-progressbar > div::before,
+.cbi-progressbar > div::after {
+	content: "";
+	position: absolute;
+	bottom: -7px;
+	border-radius: 50%;
+	background-color: rgba(255, 255, 255, 0.45);
+	pointer-events: none;
+	animation-name: frp-gdq-bubble-rise;
+	animation-timing-function: linear;
+	animation-iteration-count: infinite;
+}
+
+.cbi-progressbar > div::before {
+	left: 8%;
+	width: 6px;
+	height: 6px;
+	animation-duration: 3.4s;
+	box-shadow:
+		90px 3px 0 -1px rgba(255, 255, 255, 0.35),
+		190px -2px 0 0 rgba(255, 255, 255, 0.30),
+		300px 2px 0 -2px rgba(255, 255, 255, 0.40),
+		430px -3px 0 -1px rgba(255, 255, 255, 0.28),
+		560px 1px 0 0 rgba(255, 255, 255, 0.33),
+		700px -1px 0 -2px rgba(255, 255, 255, 0.30);
+}
+
+.cbi-progressbar > div::after {
+	left: 22%;
+	width: 4px;
+	height: 4px;
+	animation-duration: 2.7s;
+	animation-delay: 1.3s;
+	box-shadow:
+		70px -2px 0 0 rgba(255, 255, 255, 0.32),
+		170px 2px 0 -1px rgba(255, 255, 255, 0.38),
+		280px -1px 0 0 rgba(255, 255, 255, 0.26),
+		410px 3px 0 -1px rgba(255, 255, 255, 0.35),
+		540px -2px 0 0 rgba(255, 255, 255, 0.30),
+		680px 1px 0 -1px rgba(255, 255, 255, 0.27);
+}
+
+@keyframes frp-gdq-bubble-rise {
+	0%   { transform: translateY(0);     opacity: 0; }
+	12%  { opacity: 1; }
+	85%  { opacity: 0.9; }
+	100% { transform: translateY(-30px); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.cbi-progressbar > div::before,
+	.cbi-progressbar > div::after {
+		animation: none;
+	}
+}
