@@ -216,6 +216,7 @@ jobs:
 
             ## 默认设置
             - LAN 地址：192.168.6.1
+            - 登录密码：password
             - WiFi 名称：OpenWrt_2.4G / OpenWrt_5G
             - WiFi 密码：password
 
