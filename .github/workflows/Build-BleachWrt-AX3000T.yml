@@ -1,4 +1,4 @@
-name: Build Lede-lite
+name: Build Frp-GDQ
 
 on:
   workflow_dispatch:
@@ -179,6 +179,7 @@ jobs:
         run: |
           set -eux
           DATE="$(date +'%Y%m%d')"
+          STAMP="$(date +'%Y%m%d-%H%M')"
           RUN_SUFFIX="${DATE}-${GITHUB_RUN_NUMBER}"
           OUT="/workdir/artifacts"
           mkdir -p "$OUT"
@@ -186,17 +187,17 @@ jobs:
           FOUND=0
           while IFS= read -r f; do
             FOUND=1
-            cp -a "$f" "$OUT/Lede-lite-${DEVICE}-$(basename "$f")"
+            cp -a "$f" "$OUT/Frp-GDQ-${DEVICE}-${STAMP}.${f##*.}"
           done < <(find bin/targets -type f \( -name '*sysupgrade*.bin' -o -name '*sysupgrade*.itb' \))
           test "$FOUND" = "1"
-          cp -a .config "$OUT/Lede-lite-${DEVICE}-${RUN_SUFFIX}.config.seed"
+          cp -a .config "$OUT/Frp-GDQ-${DEVICE}-${RUN_SUFFIX}.config.seed"
           ls -lh "$OUT"
           echo "date=$DATE" >> "$GITHUB_OUTPUT"
           echo "tag=firmware-${DATE}-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lede-lite-${{ env.DEVICE }}-${{ steps.meta.outputs.date }}-${{ github.run_number }}
+          name: Frp-GDQ-${{ env.DEVICE }}-${{ steps.meta.outputs.date }}-${{ github.run_number }}
           path: /workdir/artifacts/*
           if-no-files-found: error
           retention-days: 30
@@ -205,10 +206,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Lede-lite ${{ env.DEVICE }} ${{ steps.meta.outputs.tag }}
+          name: Frp-GDQ ${{ env.DEVICE }} ${{ steps.meta.outputs.tag }}
           body: |
             设备：${{ env.DEVICE }}
-            版本：Lede-lite（LEDE 19ee13283 / 内核 6.12.93 / LuCI openwrt-24.10）
+            版本：Frp-GDQ（LEDE 19ee13283 / 内核 6.12.93 / LuCI openwrt-24.10）
             产物见附件（固件 + .config 种子）
           files: /workdir/artifacts/*
           fail_on_unmatched_files: true
