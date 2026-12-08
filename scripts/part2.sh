@@ -225,15 +225,15 @@ if grep -qx 'CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SmartDNS=y' "${FINAL_CONFI
 fi
 echo ">>> PassWall SmartDNS 组件确认关闭"
 
-# PassWall 启用时，Xray 组件与内核必须真的在（这是加 Go 1.27 的原因）
+# PassWall 启用时，sing-box 内核必须真的在（PassWall 的唯一内核）。
+# Xray 已按用户 2026-12-08 决定全部不带，xray-core 与 INCLUDE_Xray
+# 改到下方黑名单里反向校验，防被依赖偷偷带回。
 if grep -qx 'CONFIG_PACKAGE_luci-app-passwall=y' "${FINAL_CONFIG}"; then
-  for sym in CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray CONFIG_PACKAGE_xray-core CONFIG_PACKAGE_sing-box; do
-    if ! grep -qx "${sym}=y" "${FINAL_CONFIG}"; then
-      echo "ERROR: PassWall 已启用，但 ${sym} 没有被选上"
-      exit 1
-    fi
-  done
-  echo ">>> PassWall + Xray + sing-box 已确认"
+  if ! grep -qx 'CONFIG_PACKAGE_sing-box=y' "${FINAL_CONFIG}"; then
+    echo "ERROR: PassWall 已启用，但 sing-box 没有被选上"
+    exit 1
+  fi
+  echo ">>> PassWall + sing-box 已确认（Xray 不带）"
 fi
 
 # dnsmasq-full：OpenClash / PassWall 的 DNS 基础。
@@ -256,6 +256,8 @@ CONFIG_PACKAGE_luci-app-nlbwmon
 CONFIG_PACKAGE_vsftpd
 CONFIG_PACKAGE_luci-app-accesscontrol
 CONFIG_PACKAGE_luci-theme-design
+CONFIG_PACKAGE_xray-core
+CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray
 "
 FOUND_UNWANTED=""
 for sym in ${UNWANTED}; do
