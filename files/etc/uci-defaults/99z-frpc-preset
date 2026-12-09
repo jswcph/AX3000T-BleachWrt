@@ -17,4 +17,9 @@ if [ "$name" = "owt-000000" ]; then
     uci -q commit frpc
 fi
 
+# frpc-gate 是 files/ 散放脚本，无 postinst 替它启用——在这里显式启用
+# 并立即核对一次，否则门卫永不运行（2026-12-10 实测修复）。
+/etc/init.d/frpc-gate enable >/dev/null 2>&1
+/etc/init.d/frpc-gate start >/dev/null 2>&1
+
 exit 0
