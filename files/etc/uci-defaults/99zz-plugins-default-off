@@ -25,9 +25,10 @@
 #                   同样只保底不自启，LuCI 里开启即生效
 #
 # 不在此列（有意保留）：
-#   frpc —— 内网穿透客户端，用户 2026-12-08 明确要求默认运行：
-#           关掉自启后 LuCI 里填好配置也不会连接（AX3000T 实测踩过），
-#           影响开箱使用；这里不但不关，还显式 enable 一次保底。
+#   frpc —— 内网穿透客户端。启停由 frpc-gate 按 token 有无决定
+#           （空 token 停用不空跑、填好保存自动拉起，见 frpc-gate
+#           与 99z-frpc-preset）；这里绝不能 enable frpc，否则会
+#           撤销 gate 的停用（2026-12-10 RAX3000Me 首开机实测）。
 #   ttyd —— 系统管理工具（网页终端），沿用 main/博主线惯例保持可用；
 #           个别机型（如 NX30 Pro）的设备配置已直接不编入 ttyd。
 #   zram-swap —— 系统内存功能，不是插件，保持开启。
@@ -54,11 +55,6 @@ for svc in passwall passwall_server openclash airconnect sing-box xray uugameboo
         "/etc/init.d/$svc" stop >/dev/null 2>&1 || true
     fi
 done
-
-# --- frpc 保底启用（默认运行，用户 2026-12-08 要求）---
-if [ -x /etc/init.d/frpc ]; then
-    /etc/init.d/frpc enable >/dev/null 2>&1 || true
-fi
 
 # --- 定时重启：只预置时刻，不打开（2026-12-08 用户定）---
 # week 字段原样写进 crontab 的星期栏：1 = 周一（0/7 = 周日）。
