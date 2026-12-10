@@ -271,6 +271,90 @@ PY
 fi
 
 #=================================================
+# CMCC RAX3000M NAND：镜像定义改为 FIT + UBI .itb
+# 本机刷的是 FIT 链路 U-Boot（裸 NAND 分区、ubi 114M、fit 卷，
+# 2026-12-10 解包 U-Boot 分区表确认），与 RAX3000Me 同款；
+# LEDE 自带定义是 NMBM + factory.bin/sysupgrade.bin 链路，
+# 配 FIT U-Boot 起不来，故整体替换定义并注入裸 NAND 版 DTS。
+# 仅在选择该设备时修改拉取的 LEDE 源码，不影响其他机型。
+#=================================================
+if [ "${DEVICE:-}" = "cmcc_rax3000m-nand" ]; then
+  echo "==== 应用 CMCC RAX3000M NAND FIT + UBI 镜像补丁 ===="
+  IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+
+  if [ ! -f "${IMAGE_MK}" ]; then
+    echo "ERROR: 找不到 Filogic 镜像定义文件: ${IMAGE_MK}"
+    exit 1
+  fi
+
+  # 用 patches/ 里的裸 NAND 版 DTS 覆盖 LEDE 自带同名文件
+  #（LEDE 版带 mediatek,nmbm，与 FIT U-Boot 不匹配）。
+  install -D -m 0644 "${PATCHES_DIR}/mt7981b-cmcc-rax3000m-nand.dts" \
+    "${SRC_DIR}/target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dts"
+
+  python3 - "${IMAGE_MK}" <<'PY'
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+content = path.read_text()
+
+replacement = """define Device/cmcc_rax3000m-nand
+  DEVICE_VENDOR := CMCC
+  DEVICE_MODEL := RAX3000M (NAND version)
+  DEVICE_DTS := mt7981b-cmcc-rax3000m-nand
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_DTC_FLAGS := --pad 4096
+  DEVICE_DTS_LOADADDR := 0x43f00000
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  KERNEL_LOADADDR := 0x44000000
+  KERNEL := kernel-bin | gzip
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\
+\tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 116736k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb := append-kernel | \\
+\tfit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \\
+\tpad-rootfs | append-metadata
+endef"""
+
+pattern = re.compile(
+    r"^define Device/cmcc_rax3000m-nand\n.*?^endef$",
+    re.MULTILINE | re.DOTALL,
+)
+match = pattern.search(content)
+if not match:
+    print("ERROR: filogic.mk 里找不到 cmcc_rax3000m-nand 定义，无法替换")
+    sys.exit(1)
+if "sysupgrade.itb" in match.group(0):
+    print("cmcc_rax3000m-nand 已是 FIT + UBI 定义，跳过替换")
+else:
+    content = content[:match.start()] + replacement + content[match.end():]
+    path.write_text(content)
+    print("已替换 cmcc_rax3000m-nand 镜像定义（FIT + UBI sysupgrade.itb）")
+
+# 校验：替换后的定义必须含 itb 配方且不再含 append-ubi
+check = pattern.search(path.read_text())
+if not check or "IMAGE/sysupgrade.itb :=" not in check.group(0) \
+        or "append-ubi" in check.group(0):
+    print("ERROR: cmcc_rax3000m-nand 定义校验失败")
+    sys.exit(1)
+PY
+
+  echo ">>> 检查补丁后的设备定义"
+  grep -A24 -B1 'define Device/cmcc_rax3000m-nand' "${IMAGE_MK}"
+
+  echo ">>> CMCC RAX3000M NAND FIT + UBI 补丁应用成功"
+fi
+
+#=================================================
 #=================================================
 # 注入设备树与镜像定义；只在选择该设备时添加
 #=================================================
