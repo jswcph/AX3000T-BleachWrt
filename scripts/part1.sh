@@ -203,10 +203,11 @@ if [ "${DEVICE:-}" = "cmcc_rax3000me-nand" ]; then
   # Lede-lite 适配：老树没有 RAX3000Me 的 DTS 与 nousb overlay
   #（新版 master 才有），从 patches/ 注入；DTS 内容与上游一致，
   # 它 include 的 mt7981b-cmcc-rax3000m.dts 在老树里存在。
+  # RAX3000Me 有带 USB / 不带 USB 两种硬件，同一固件通吃：
+  # 不再注入 nousb overlay 关 usb_phy/xhci——无口版控制器空转无害，
+  # 带口版插上就能用（USB 包由设备 config 的 # @usb 标记带入）。
   install -D -m 0644 "${PATCHES_DIR}/mt7981b-cmcc-rax3000me.dts" \
     "${SRC_DIR}/target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts"
-  install -D -m 0644 "${PATCHES_DIR}/mt7981b-cmcc-rax3000me-nousb.dtso" \
-    "${SRC_DIR}/target/linux/mediatek/dts/mt7981b-cmcc-rax3000me-nousb.dtso"
 
   python3 - "${IMAGE_MK}" <<'PY'
 import pathlib
@@ -220,7 +221,6 @@ replacement = """define Device/cmcc_rax3000me-nand
   DEVICE_MODEL := RAX3000Me (NAND version)
   DEVICE_DTS := mt7981b-cmcc-rax3000me
   DEVICE_DTS_DIR := ../dts
-  DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000me-nousb
   DEVICE_DTC_FLAGS := --pad 4096
   DEVICE_DTS_LOADADDR := 0x43f00000
   DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3

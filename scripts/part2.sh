@@ -54,6 +54,25 @@ fi
 
 cat "${BASE_CONFIG}" > "${SRC_DIR}/.config"
 
+# USB 机型标记：设备 config 第一行 # @usb 时，在 base 与设备配置
+# 之间拼入 config/usb.config 标准套件（后面的行覆盖前面的行，
+# 设备 config 仍可增删）。不带标记的机型完全不拼。
+USB_CONFIG="${BASE_DIR}/config/usb.config"
+USB_FRAGMENT=""
+if grep -qx '# @usb' "${DEVICE_CONFIG}"; then
+  if [ ! -f "${USB_CONFIG}" ]; then
+    echo "ERROR: 设备标记了 # @usb，但找不到 ${USB_CONFIG}"
+    exit 1
+  fi
+  USB_FRAGMENT="${USB_CONFIG}"
+  echo "" >> "${SRC_DIR}/.config"
+  echo "#=================================================" >> "${SRC_DIR}/.config"
+  echo "# USB Config (device marked # @usb)" >> "${SRC_DIR}/.config"
+  echo "#=================================================" >> "${SRC_DIR}/.config"
+  cat "${USB_CONFIG}" >> "${SRC_DIR}/.config"
+  echo ">>> USB 标准套件已拼入"
+fi
+
 echo "" >> "${SRC_DIR}/.config"
 echo "#=================================================" >> "${SRC_DIR}/.config"
 echo "# Device Config: ${DEVICE}" >> "${SRC_DIR}/.config"
@@ -151,7 +170,7 @@ EFFECTIVE="$(mktemp)"
 trap 'rm -f "${EFFECTIVE}"' EXIT
 
 awk '
-  FNR == 1 { src = (FILENAME ~ /devices/) ? "device" : "base" }
+  FNR == 1 { src = (FILENAME ~ /devices/) ? "device" : ((FILENAME ~ /usb\.config/) ? "usb" : "base") }
   /^# (CONFIG_[A-Za-z0-9_-]+) is not set[[:space:]]*$/ {
     line = $0
     sub(/^# /, "", line); sub(/ is not set.*$/, "", line)
@@ -162,7 +181,7 @@ awk '
     state[line] = "y"; from[line] = src; next
   }
   END { for (s in state) print state[s], from[s], s }
-' "${BASE_CONFIG}" "${DEVICE_CONFIG}" > "${EFFECTIVE}"
+' "${BASE_CONFIG}" ${USB_FRAGMENT} "${DEVICE_CONFIG}" > "${EFFECTIVE}"
 
 MISSING=""
 WRONGLY_ON=""
