@@ -215,10 +215,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Frp-GDQ ${{ env.DEVICE }} ${{ steps.meta.outputs.tag }}
+          name: Frp-GDQ Lede+6.12.93-${{ steps.meta.outputs.date }}-${{ github.run_number }}
           body: |
             ## 固件信息
-            - 设备：${{ env.DEVICE }}
+            - 设备：MTK798X
             - 版本：Frp-GDQ 24.10.5
             - 内核：6.12.93
             - LuCI：openwrt-24.10
