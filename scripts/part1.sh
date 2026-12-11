@@ -354,6 +354,99 @@ PY
   echo ">>> CMCC RAX3000M NAND FIT + UBI 补丁应用成功"
 fi
 
+
+#=================================================
+# CMCC XR30 ITB：新增 FIT + UBI .itb 机型（与 cmcc_xr30-nand 的
+# bin 链路并存）。配合 Ai-Uboot 盲刷 U-Boot 的 itb-114m 布局
+# （裸 NAND、ubi 114M、fit 卷）测试 bin/itb 双格式盲刷；
+# DTS 写法同 RAX3000M NAND 版（无 nmbm、linux,ubi + fit 卷、
+# rootdisk + bootargs-override），基础版换 XR30 的 dtsi（LED 不同）。
+# 老树无此机型定义，追加定义 + 注入 DTS；02_network 补 board 名。
+# 仅在选择该设备时修改拉取的 LEDE 源码，不影响其他机型。
+#=================================================
+if [ "${DEVICE:-}" = "cmcc_xr30-itb" ]; then
+  echo "==== 应用 CMCC XR30 ITB FIT + UBI 镜像补丁 ===="
+  IMAGE_MK="${SRC_DIR}/target/linux/mediatek/image/filogic.mk"
+  NETWORK_02="${SRC_DIR}/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
+
+  if [ ! -f "${IMAGE_MK}" ]; then
+    echo "ERROR: 找不到 Filogic 镜像定义文件: ${IMAGE_MK}"
+    exit 1
+  fi
+
+  install -D -m 0644 "${PATCHES_DIR}/mt7981b-cmcc-xr30-itb.dts" \
+    "${SRC_DIR}/target/linux/mediatek/dts/mt7981b-cmcc-xr30-itb.dts"
+
+  python3 - "${IMAGE_MK}" "${NETWORK_02}" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+content = path.read_text()
+
+replacement = """define Device/cmcc_xr30-itb
+  DEVICE_VENDOR := CMCC
+  DEVICE_MODEL := XR30 (ITB version)
+  DEVICE_DTS := mt7981b-cmcc-xr30-itb
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_DTC_FLAGS := --pad 4096
+  DEVICE_DTS_LOADADDR := 0x43f00000
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  KERNEL_LOADADDR := 0x44000000
+  KERNEL := kernel-bin | gzip
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\
+\tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 116736k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb := append-kernel | \\
+\tfit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \\
+\tpad-rootfs | append-metadata
+endef
+TARGET_DEVICES += cmcc_xr30-itb"""
+
+if "define Device/cmcc_xr30-itb" in content:
+    print("cmcc_xr30-itb 定义已存在，跳过追加")
+else:
+    if not content.endswith("\n"):
+        content += "\n"
+    content += "\n" + replacement + "\n"
+    path.write_text(content)
+    print("已追加 cmcc_xr30-itb 镜像定义（FIT + UBI sysupgrade.itb）")
+
+# 02_network：cmcc,xr30-itb 与 cmcc,xr30-nand 同组 LAN/WAN 口
+net = pathlib.Path(sys.argv[2])
+ncontent = net.read_text()
+if "cmcc,xr30-itb" in ncontent:
+    print("02_network 已含 cmcc,xr30-itb，跳过")
+elif "\tcmcc,xr30-nand|\\\n" in ncontent:
+    ncontent = ncontent.replace(
+        "\tcmcc,xr30-nand|\\\n",
+        "\tcmcc,xr30-nand|\\\n\tcmcc,xr30-itb|\\\n",
+        1,
+    )
+    net.write_text(ncontent)
+    print("02_network 已加入 cmcc,xr30-itb")
+else:
+    print("ERROR: 02_network 里找不到 cmcc,xr30-nand 锚点")
+    sys.exit(1)
+PY
+
+  echo ">>> 检查补丁后的设备定义"
+  grep -A24 -B1 'define Device/cmcc_xr30-itb' "${IMAGE_MK}"
+
+  grep -q 'cmcc,xr30-itb' "${NETWORK_02}" || {
+    echo "ERROR: 02_network 校验失败"
+    exit 1
+  }
+  echo ">>> CMCC XR30 ITB FIT + UBI 补丁应用成功"
+fi
+
 #=================================================
 #=================================================
 # 注入设备树与镜像定义；只在选择该设备时添加
