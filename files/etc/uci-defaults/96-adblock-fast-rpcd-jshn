@@ -1,0 +1,11 @@
+#!/bin/sh
+# adblock-fast 的 rpcd 脚本用 json_* 函数（jshn），但它只 source
+# init.d 脚本、init.d 只 source /lib/functions.sh，而 LEDE 的
+# functions.sh 不加载 jshn，rpcd 注册失败，LuCI 显示
+# "Internal version mismatch (package: 0, ...)"。
+# 首启给 rpcd 脚本补一行 jshn 加载（已补则跳过）。
+f=/usr/libexec/rpcd/luci.adblock-fast
+if [ -f "$f" ] && ! grep -q 'libubox/jshn.sh' "$f"; then
+	sed -i '2i . /usr/share/libubox/jshn.sh' "$f"
+fi
+exit 0
