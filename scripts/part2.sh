@@ -92,6 +92,10 @@ echo "==== [2/5] 复制自定义 files ===="
 if [ -d "${BASE_DIR}/files" ]; then
   rm -rf "${SRC_DIR}/files"
   cp -a "${BASE_DIR}/files" "${SRC_DIR}/files"
+  # 网页上传会丢可执行位：init.d/uci-defaults 脚本必须 +x，
+  # 否则 frpc-gate 等永不运行（2026-12-11 实测：Permission denied）
+  chmod +x "${SRC_DIR}/files/etc/init.d/"* 2>/dev/null || true
+  chmod +x "${SRC_DIR}/files/etc/uci-defaults/"* 2>/dev/null || true
   echo ">>> 自定义 files 已复制到源码"
 else
   echo "ERROR: 找不到自定义 files 目录 ${BASE_DIR}/files"
