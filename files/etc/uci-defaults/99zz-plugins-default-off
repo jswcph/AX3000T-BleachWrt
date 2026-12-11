@@ -21,8 +21,6 @@
 #   autoreboot      /etc/init.d/autoreboot；出厂 enabled='0'，不开机
 #                   写入计划任务；下方只预置时刻（每周一 03:00），
 #                   用户在 LuCI 里打开开关才生效
-#   adblock-fast    /etc/init.d/adblock-fast；广告拦截，出厂默认关，
-#                   同样只保底不自启，LuCI 里开启即生效
 #
 # 不在此列（有意保留）：
 #   frpc —— 内网穿透客户端。启停由 frpc-gate 按 token 有无决定
@@ -49,7 +47,7 @@ if [ -f /etc/config/airconnect ]; then
 fi
 
 # --- 取消开机自启 ---
-for svc in passwall passwall_server openclash airconnect sing-box xray uugamebooster smartdns autoreboot adblock-fast; do
+for svc in passwall passwall_server openclash airconnect sing-box xray uugamebooster smartdns autoreboot; do
     if [ -x "/etc/init.d/$svc" ]; then
         "/etc/init.d/$svc" disable >/dev/null 2>&1 || true
         "/etc/init.d/$svc" stop >/dev/null 2>&1 || true
