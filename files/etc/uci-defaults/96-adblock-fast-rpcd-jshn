@@ -1,11 +1,14 @@
 #!/bin/sh
-# adblock-fast 的 rpcd 脚本用 json_* 函数（jshn），但它只 source
-# init.d 脚本、init.d 只 source /lib/functions.sh，而 LEDE 的
-# functions.sh 不加载 jshn，rpcd 注册失败，LuCI 显示
-# "Internal version mismatch (package: 0, ...)"。
-# 首启给 rpcd 脚本补一行 jshn 加载（已补则跳过）。
+# adblock-fast 后端（packages feed 1.2.x，ucode 版）与 luci-app
+# （luci feed openwrt-24.10，1.1.x）版本脱节，rpcd 脚本两个问题：
+# 1) 用 jshn 的 json_*，但只 source init.d 脚本、init.d 只 source
+#    /lib/functions.sh，而 LEDE 的 functions.sh 不加载 jshn，
+#    rpcd 注册失败，LuCI 显示 package: 0 / rpcd: 0。
+# 2) packageCompat 变量新版后端已改名 initCompat，rpcd 读不到，
+#    默认 0，LuCI 显示版本不匹配。补默认值 7 与 luci app 对齐。
 f=/usr/libexec/rpcd/luci.adblock-fast
-if [ -f "$f" ] && ! grep -q 'libubox/jshn.sh' "$f"; then
-	sed -i '2i . /usr/share/libubox/jshn.sh' "$f"
+if [ -f "$f" ]; then
+	grep -q 'libubox/jshn.sh' "$f" || sed -i '2i . /usr/share/libubox/jshn.sh' "$f"
+	sed -i 's/${packageCompat:-0}/${packageCompat:-7}/' "$f"
 fi
 exit 0
