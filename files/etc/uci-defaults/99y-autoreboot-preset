@@ -1,0 +1,10 @@
+#!/bin/sh
+# 定时重启预置：每周一 03:00。enabled 保持出厂 '0'，
+# 客户在 LuCI 勾选启用即可按此时间执行。
+if [ -f /etc/config/autoreboot ]; then
+    uci -q set autoreboot.@schedule[0].week='1'
+    uci -q set autoreboot.@schedule[0].hour='3'
+    uci -q set autoreboot.@schedule[0].minute='0'
+    uci -q commit autoreboot
+fi
+exit 0
