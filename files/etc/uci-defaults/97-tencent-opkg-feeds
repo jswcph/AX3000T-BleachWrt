@@ -7,9 +7,7 @@ FEEDS="/etc/opkg/distfeeds.conf"
 TMP="${FEEDS}.tmp"
 awk '
   /^[[:space:]]*#/ || NF < 3 { next }
-  $2 == "openwrt_core" || $2 == "openwrt_base" || \
-  $2 == "openwrt_luci" || $2 == "openwrt_packages" || \
-  $2 == "openwrt_routing" || $2 == "openwrt_telephony" {
+  $2 ~ /_(core|base|luci|packages|routing|telephony)$/ && $2 !~ /(openclash|passwall)/ {
     url = $3
     sub(/^https?:\/\/downloads\.openwrt\.org/, "https://mirrors.tencent.com/lede", url)
     sub(/^https?:\/\/mirrors\.openwrt\.org/, "https://mirrors.tencent.com/lede", url)
