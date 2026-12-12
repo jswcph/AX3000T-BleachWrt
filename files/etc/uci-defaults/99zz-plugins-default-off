@@ -46,13 +46,11 @@ if [ -f /etc/config/airconnect ]; then
     uci -q commit airconnect 2>/dev/null || true
 fi
 
-# --- 取消开机自启 ---
-for svc in passwall passwall_server openclash airconnect sing-box xray uugamebooster smartdns autoreboot; do
-    if [ -x "/etc/init.d/$svc" ]; then
-        "/etc/init.d/$svc" disable >/dev/null 2>&1 || true
-        "/etc/init.d/$svc" stop >/dev/null 2>&1 || true
-    fi
-done
+# --- 只关 UCI 总开关，不禁用服务 ---
+# 2026-12-12 实测：disable passwall 服务后，订阅更新触发的
+# 自动启动会中途退出（TCP/DNS 不运行），手动重启才恢复。
+# 服务保持 enable，靠 UCI enabled='0' 保证默认不运行；
+# 用户在 LuCI 打开开关即可正常启动。
 
 # --- 定时重启：只预置时刻，不打开（2026-12-08 用户定）---
 # week 字段原样写进 crontab 的星期栏：1 = 周一（0/7 = 周日）。
