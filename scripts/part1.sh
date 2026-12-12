@@ -259,6 +259,20 @@ PY
   echo ">>> 检查补丁后的设备定义"
   grep -A28 -B1 'define Device/cmcc_rax3000me-nand' "${IMAGE_MK}"
 
+  # platform.sh 缺 cmcc,rax3000me 分支时 sysupgrade 走默认
+  # nand_do_upgrade 找 kernel 卷，写不进 fit 卷（2026-12-12 实测）。
+  PLATFORM_SH="${SRC_DIR}/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh"
+  if [ -f "${PLATFORM_SH}" ] && ! grep -q 'cmcc,rax3000me' "${PLATFORM_SH}"; then
+    python3 - "${PLATFORM_SH}" <<'PYEOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+s = s.replace("\t*)\n\t\tnand_do_upgrade",
+  "\tcmcc,rax3000me)\n\t\tCI_KERNPART=\"fit\"\n\t\tnand_do_upgrade \"$1\"\n\t\t;;\n\t*)\n\t\tnand_do_upgrade", 1)
+p.write_text(s)
+print("platform.sh 已加 cmcc,rax3000me fit 分支")
+PYEOF
+  fi
+
   grep -q '^  IMAGES := sysupgrade.itb$' "${IMAGE_MK}" || {
     echo "ERROR: FIT + UBI .itb 补丁校验失败"
     exit 1
